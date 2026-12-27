@@ -38,18 +38,21 @@ export function publicEvent(frame) {
 
 const privateMarkup = /<\/?(?:think(?:ing)?|analysis|reasoning|private)\b|<\|channel\|>/i;
 
-// CLI returns the authoritative list. Some API streams only confirm tool
-// completion; keep just the validated labels from that call until it succeeds.
-function planUpdate(value) {
-  if (!publicEvent(value) || !Array.isArray(value.todos) || value.todos.length > 200) return null;
+// The runtime list belongs to the whole session; this view owns one prompt.
+// Only a confirmed write can introduce task IDs into this turn.
+function planUpdate(value, previous) {
+  if (!publicEvent(value) || !Array.isArray(value.todos) || value.todos.length > 256) return null;
   const rows = new Map();
   for (const item of value.todos) {
-    if (!publicEvent(item) || typeof item.id !== 'string' || !item.id || rows.has(item.id) ||
-        !['pending','in_progress','completed','cancelled'].includes(item.status) ||
-        typeof item.content !== 'string' || privateMarkup.test(item.content)) return null;
-    const text = redactSecretText(item.content).replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!publicEvent(item) || typeof item.id !== 'string' || !item.id || rows.has(item.id)) return null;
+    const prior = value.merge === true && previous?.get(item.id);
+    const content = item.content ?? prior?.text;
+    const status = item.status ?? prior?.status;
+    if (!['pending','in_progress','completed','cancelled'].includes(status) ||
+        typeof content !== 'string' || privateMarkup.test(content)) return null;
+    const text = redactSecretText(content).replace(/\s+/g, ' ').trim().slice(0, 240);
     if (!text) return null;
-    rows.set(item.id, { text, status:item.status });
+    rows.set(item.id, { text, status });
   }
   return { rows, merge:value.merge === true };
 }
@@ -59,8 +62,32 @@ function planUpdate(value) {
 export function createActivity(root, publish, onEdit) {
   const entries = [], pending = new Map();
   let segment = '';
-  let tasks = new Map(), plan = [];
+  let tasks = new Map(), plan = [], revision = -1, latest = null;
   const update = () => publish([...entries], plan);
+  function confirmTasks(proposed, result, data) {
+    if (!proposed) return; // read-only call, private input, or missing start
+    const next = proposed.merge ? new Map([...tasks, ...proposed.rows]) : proposed.rows;
+    // Hermes stream-json limits results to 5,000 Unicode characters. A paired
+    // success can still confirm its validated input, never a partial JSON string.
+    const capped = data.is_error === false && typeof data.output === 'string' &&
+      data.output.endsWith('...') && Array.from(data.output).length === 5003;
+    if (data.output == null || capped) { tasks = next; latest = null; }
+    else {
+      const snapshot = planUpdate(result);
+      if (!snapshot) return;
+      // Parallel writes can settle in reverse order. An older success confirms
+      // its own IDs, but only the newest snapshot supplies their state/order.
+      if (Number.isSafeInteger(result.revision) && result.revision < revision) {
+        if (!latest) return;
+        tasks = new Map([...latest].filter(([id]) => tasks.has(id) || proposed.rows.has(id)));
+      } else {
+        if (Number.isSafeInteger(result.revision)) revision = result.revision;
+        latest = snapshot.rows;
+        tasks = new Map([...latest].filter(([id]) => next.has(id)));
+      }
+    }
+    plan = [...tasks.values()].filter(row => row.status !== 'cancelled');
+  }
   function note(value) {
     if (typeof value !== 'string' || privateMarkup.test(value)) return;
     const text = redactSecretText(value).slice(0, 1600);
@@ -87,7 +114,7 @@ export function createActivity(root, publish, onEdit) {
       note(segment); segment = '';
       const args = data.input ?? data.args ?? data.arguments;
       const info = describe(name, args, root);
-      const proposed = name === 'todo_list' ? planUpdate(args) : null;
+      const proposed = name === 'todo_list' ? planUpdate(args, tasks) : null;
       pending.set(id, { index:entries.length, started:Date.now(), info, proposed });
       entries.push({ ...info, kind:'tool', live:true });
       update();
@@ -100,13 +127,7 @@ export function createActivity(root, publish, onEdit) {
       try { result = JSON.parse(result); } catch { result = null; } // CLI may truncate tool results.
     }
     const failed = type === 'tool.failed' || data.is_error || data.error || result?.exit_code || result?.error || result?.success === false || result?.ok === false;
-    if (!failed && name === 'todo_list') {
-      const change = data.output == null ? task?.proposed : planUpdate(result);
-      if (change) {
-        tasks = change.merge ? new Map([...tasks, ...change.rows]) : change.rows;
-        plan = [...tasks.values()].filter(row => row.status !== 'cancelled');
-      }
-    }
+    if (!failed && name === 'todo_list') confirmTasks(task?.proposed, result, data);
     const info = task?.info ?? describe(name, null, root);
     const ms = Number.isFinite(data.duration_ms) ? data.duration_ms : task ? Date.now() - task.started : null;
     const step = { ...info, kind:failed ? 'error' : 'tool', ms };

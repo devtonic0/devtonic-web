@@ -50,7 +50,15 @@ Start with **Hermes** and **Code** side by side. Click a sidebar item or press *
 - With a local fix-worker runner installed, verified background jobs post status cards and results to the originating chat, including after a reload. **View worker** opens the details. Workers are independent of the foreground stop button. See [the receipt contract](./ARCHITECTURE.md#worker-inbox-and-notifications) for API adapter requirements.
 - **Activity** shows public progress notes, tool results and live edits, then folds away. Expand the file count below a reply or finished worker report to choose a file. **Git diff** opens the run in a docked tab with line numbers and a path filter. **Working tree** switches to current files instead. Changes are measured over a time interval, so overlapping work can appear too. [Local review storage and limits](./ARCHITECTURE.md#git-reviews).
 
+## Find model prices
+
+Open **Usage → Find prices**. The app downloads the public models.dev catalog and matches provider and model IDs locally. It refreshes estimates for the last 30 days, including separate cache reads and writes. Choose a period to see totals, daily values and individual models. Edit manual rates below a model; clear a field to use the listed rate again.
+
+Hermes amounts win over estimates. Subscription usage such as OpenAI Codex stays **Included**. Its **API equivalent** is a comparison, not a bill, and does not count toward daily alerts. List prices are current base rates, not historical invoices or long-context tiers. Missing amounts remain unknown, not free.
+
 ## Follow live work in Agents
+
+Choose **Tasks** under Agents, or **View tasks** on a running plan, to focus on just this prompt. For multi-step work or a worker chain, the agent is asked to create a fresh checklist and update it as it verifies each step. Pending steps pulse, active steps spin and completed steps get a check. The list clears at the end of the turn, including after Stop. Queued prompts and background workers stay in **Agents**. The project backlog stays in **Progress**. If no checklist is reported, Tasks stays empty rather than guessing from tool calls.
 
 Open **Agents** next to Hermes in the sidebar. The top card follows the current chat: the prompt, elapsed time, what Hermes is doing and which messages are waiting. A check marks a finished step, a spinning ring marks work in progress and a dotted ring marks a pending step. With a reported plan, the bar counts completed steps. Without one, the panel shows recent activity without guessing a percentage. Motion respects your system’s reduced-motion setting.
 

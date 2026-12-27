@@ -23,7 +23,7 @@ const skip = !fs.existsSync(DIST_INDEX)
 
 // Include every panel, including those only available through the finder.
 const PANELS = [
-  'Hermes', 'Agents', 'Schedules', 'Workers', 'Usage', 'Servers', 'Processes', 'Map', 'Browser',
+  'Hermes', 'Agents', 'Tasks', 'Schedules', 'Workers', 'Usage', 'Servers', 'Processes', 'Map', 'Browser',
   'Architecture', 'Features', 'Progress', 'Terminal', 'Git', 'Git diff', 'Database', 'Flow',
   'Notes', 'Code', 'Config', 'Secrets', 'Workspace', 'Settings', 'Help',
 ];
@@ -65,6 +65,13 @@ const ignorable = text => IGNORED.some(re => re.test(text));
 test("ui smoke: every panel renders without console errors", { skip, timeout: 120000 }, async () => {
   assert.ok(chrome, "CI needs Chrome/Chromium for the UI smoke test (set DEVTONIC_CHROME)");
   const home = fixtureHome();
+  const logs = path.join(home, '.hermes', 'logs');
+  fs.mkdirSync(logs, { recursive:true });
+  const stamp = new Date(Date.now() - 1000).toISOString();
+  fs.writeFileSync(path.join(logs, 'agent.log'), [
+    `${stamp} INFO agent.turn_usage: API call #1: model=gpt-demo provider=openai in=1000000 out=0`,
+    `${stamp} INFO agent.turn_usage: API call #2: model=gpt-demo-900k provider=openai-codex in=2000000 out=0`,
+  ].join('\n'));
   const srv = await bootServer(home);
   const browser = await launchChrome(chrome);
   const errors = [];
@@ -106,6 +113,58 @@ test("ui smoke: every panel renders without console errors", { skip, timeout: 12
         const pane = tab?.closest('.dock-panel')?.querySelector('.dock-tabpane-active');
         return !!pane?.querySelector('.panel-body') && pane.getBoundingClientRect().height > 0;
       })()`), { label: `panel "${title}" to render` });
+      if (title === 'Usage') {
+        const js = evaluate;
+        const until = (expr, label) => waitFor(() => js(expr), { label });
+        const click = selector => js(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        await until(`document.querySelectorAll('.du-model').length === 2`, 'usage from the isolated profile');
+        const spend = `[...document.querySelectorAll('.du-metrics span')].find(el => el.textContent === 'Cost · USD')?.nextElementSibling.textContent`;
+        const equivalent = `document.querySelector('.du-equivalent b').textContent`;
+        const setManual = value => js(`(() => {
+          const model = [...document.querySelectorAll('.du-model')].find(el => el.querySelector('strong').textContent === 'gpt-demo');
+          model.querySelector('input[name=input]').value = ${JSON.stringify(value)};
+          model.querySelector('form').requestSubmit();
+        })()`);
+        const reopenUsage = async () => {
+          await click('.dock-tab:has([aria-controls$="-panel-usage"]) .dock-tab-close-btn');
+          await until(`!document.querySelector('.dt-usage')`, 'Usage closed');
+          await click('[data-panel=usage]');
+          await until(`document.querySelectorAll('.du-model').length === 2`, 'Usage reopened');
+          assert.equal(await js(`document.querySelector('.du-find').disabled`), false, 'closed lookup no longer owns the button');
+        };
+        await js(`(() => {
+          const original = window.fetch;
+          const price = input => Response.json({ openai:{ models:{ 'gpt-demo':{ cost:{ input, output:10 } } } } });
+          const replies = [price(2), new Response(null, { status:503 }),
+            new Promise(resolve => { window.finishOldLookup = () => resolve(price(9)); }), price(4)];
+          window.fetch = async (url, init) => {
+            if (url !== 'https://models.dev/api.json') return original(url, init);
+            const response = replies.shift();
+            if (!replies.length) window.fetch = original;
+            return response;
+          };
+        })()`);
+        await click('.du-find');
+        await until(`${spend} === '≈$2.00'`, 'list price spend');
+        assert.equal(await js(equivalent), '≈$4.00');
+        await setManual('3');
+        await until(`${spend} === '≈$3.00'`, 'manual price wins');
+        await click('.du-find');
+        await until(`document.querySelector('.dt-usage [role=alert]')?.textContent.includes('Previous rates kept')`, 'lookup failure');
+        assert.equal(await js(spend), '≈$3.00');
+        assert.equal(await js(equivalent), '≈$4.00');
+        await setManual('');
+        await until(`${spend} === '≈$2.00'`, 'blank restores the retained list price');
+        await click('.du-find');
+        await until(`!!document.querySelector('.du-find:disabled')`, 'slow lookup pending');
+        await reopenUsage();
+        await click('.du-find');
+        await until(`${spend} === '≈$4.00'`, 'new lookup after reopening');
+        await js(`window.finishOldLookup()`);
+        await reopenUsage(); // Read saved prices, not just the current component's state.
+        assert.equal(await js(spend), '≈$4.00');
+        assert.equal(await js(equivalent), '≈$8.00');
+      }
       if (title === 'Notes') {
         await waitFor(() => evaluate(`!!document.querySelector('.notes-edit')`), { label: 'notes loaded' });
         await evaluate(`document.querySelector('.notes-toolbar button:last-child').click()`);
@@ -209,12 +268,24 @@ if (token) {
     process.on('SIGINT', () => setTimeout(() => {
       fs.appendFileSync(dir+'/turns','stopped\\n'); process.exit(130);
     },250));
-    emit({type:'tool_use',name:'todo_list',tool_call_id:'plan'});
-    emit({type:'tool_result',name:'todo_list',tool_call_id:'plan',output:JSON.stringify({todos:[
+    const publish = (todos, revision) => {
+      const tool_call_id = 'plan'+revision;
+      emit({type:'tool_use',name:'todo_list',tool_call_id,input:{todos,merge:false}});
+      emit({type:'tool_result',name:'todo_list',tool_call_id,output:JSON.stringify({todos,revision})});
+    };
+    const steps = [
       {id:'a',status:'completed',content:'Trace form submission'},
       {id:'b',status:'in_progress',content:'Update input validation'},
       {id:'c',status:'pending',content:'Run regression tests'},
-    ]})});
+    ];
+    if (prompt.includes('todo_list') && prompt.includes('merge:false')) fs.writeFileSync(dir+'/has-guidance','ok');
+    publish(steps,1);
+    const advance = setInterval(() => {
+      if (!fs.existsSync(dir+'/advance')) return;
+      clearInterval(advance);
+      fs.unlinkSync(dir+'/advance');
+      publish([steps[0],{...steps[1],status:'completed'},{...steps[2],status:'in_progress'}],2);
+    }, 50);
     emit({type:'tool_use',name:'read_file',tool_call_id:'queue',input:{path:'src/Form.jsx'}});
     setTimeout(()=>process.exit(1),20000);
   } else {
@@ -442,6 +513,24 @@ setTimeout(()=>process.exit(1),30000).unref();
     const { data } = await send('Page.captureScreenshot', { format:'png' });
     fs.writeFileSync(path.join(process.env.DEVTONIC_TEST_IMAGES, 'agents-web.png'), Buffer.from(data, 'base64'));
   }
+  assert.equal(await js(`document.querySelector('[data-panel=tasks]').getAttribute('aria-label')`),'Agents');
+  assert.equal(await js(`document.querySelector('[data-panel=plan]')?.getAttribute('aria-label')`),'Tasks');
+  assert.ok(fs.existsSync(path.join(worker,'has-guidance')), 'request a new plan for this prompt');
+  await click('.agent-open-tasks');
+  await until(`document.querySelector('.prompt-tasks')?.innerText.includes('Update input validation')`, 'only the current checklist');
+  const taskText = () => js(`document.querySelector('.prompt-tasks').innerText`);
+  assert.doesNotMatch(await taskText(), /Check the form on mobile|Check keyboard navigation first|QA-JOB|Read src|ship it/);
+  assert.deepEqual(await js(`[...document.querySelectorAll('.prompt-tasks li')].map(el=>el.className)`), ['completed','in_progress','pending']);
+  if (process.env.DEVTONIC_TEST_IMAGES) {
+    const {data} = await send('Page.captureScreenshot', {format:'png'});
+    fs.writeFileSync(path.join(process.env.DEVTONIC_TEST_IMAGES, 'prompt-tasks.png'), Buffer.from(data,'base64'));
+  }
+  fs.writeFileSync(path.join(worker,'advance'),'1');
+  await until(`document.querySelector('.prompt-tasks [role=progressbar]')?.getAttribute('aria-valuenow')==='2'`, 'advance live plan');
+  assert.equal(await js(`document.querySelectorAll('.prompt-tasks li.completed').length`), 2);
+  assert.ok(await js(`getComputedStyle(document.querySelector('.prompt-tasks li:nth-child(2) svg')).animationName.includes('agent-complete') || matchMedia('(prefers-reduced-motion: reduce)').matches`));
+  await click(`${tab('plan')} .dock-tab-close-btn`);
+  await click('[data-panel=tasks]');
   await click('.agent-chat');
   await click('.queue-interrupt');
   await queueType('unsent draft');
@@ -465,6 +554,11 @@ setTimeout(()=>process.exit(1),30000).unref();
   await click('[data-panel=tasks]');
   await until(`document.querySelector('.agents-panel')?.innerText.includes('No agents running')`, 'finished runs leave Agents');
   assert.equal(await js(`!!document.querySelector('[data-panel=tasks] .agent-indicator')`),false);
+  await click('[data-panel=plan]');
+  await until(`document.querySelector('.prompt-tasks')?.innerText.includes('No active tasks')`, 'finished plan cleared');
+  assert.doesNotMatch(await taskText(), /Update input validation|Run regression tests|queue-test-resumed/);
+  await click(`${tab('plan')} .dock-tab-close-btn`);
+  await click('[data-panel=tasks]');
   await click('.agent-schedules');
   await until(`!!document.querySelector(${JSON.stringify(tab('schedules'))})`, 'schedules still available');
   await click(`${tab('schedules')} .dock-tab-close-btn`);

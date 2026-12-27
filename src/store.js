@@ -139,7 +139,7 @@ export async function chatContext(root = projectRoot) {
   return `[MISSION CONTROL CONTEXT — not from the user]
 Target project: ${root}
 Active phase: ${active}
-Open tasks:
+Progress backlog (project reference only, not the current prompt):
 ${todo || "- (none)"}
 
 Integrations:
@@ -156,6 +156,8 @@ NOTE: this file used to live at <project>/.hermes/mission.json — that path is 
 READ FIRST: when asked to build/continue/review project work, read that file for the full feature/architecture/phase detail before acting.
 KEEP IT CURRENT: whenever you add/finish features, change stack, or complete tasks in this project, update that file with your file tools in the same turn — the UI live-reloads it. Create it if missing.
 RESPONSE STYLE — be terse. When you update devtonic.config.json, say "task list updated" or "phase X → done" and stop. Do NOT restate the JSON, do NOT explain what the UI will do, do NOT add a "verification passed" block or list of routes/checks. The user sees the diff panel and the mission panel already. One-line confirmation is enough.
+
+CURRENT PROMPT TASKS — For multi-step work, multiple requests or a worker chain, use todo_list at the start with merge:false and a fresh, short checklist just for this prompt. Give each step a stable id, a public content label and a status. Set the active step in_progress and later steps pending. Update the same IDs as work advances, marking each completed only after verification. For delegated work, distinguish dispatch from verified results. Do not import old session tasks, copy the Progress backlog, or write this checklist into the project tracker. Do not include secrets, commands or private reasoning. Skip the checklist for a simple answer.
 
 PROGRESS — For multi-step changes, give a short public update before the first edit and when the next step changes. Describe the concrete action or result, not private reasoning. Do not narrate every tool call, paste commands or repeat the final answer.
 
