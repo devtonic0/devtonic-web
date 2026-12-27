@@ -76,3 +76,15 @@ test('switching project or conversation cannot deliver a previous queue in the n
   q.add(chat, 'fresh');
   assert.equal(q.take(chat).text, 'fresh');
 });
+
+test('Agents can see only the active prompt and stop state for this chat', () => {
+  const { q, first } = running();
+  assert.equal(q.view(chat).active, first);
+  assert.ok(Number.isFinite(first.startedAt));
+  q.stop();
+  assert.equal(q.view(chat).stopping, true);
+  assert.equal(q.view('/other::main').active, null);
+  assert.equal(q.view('/other::main').stopping, false);
+  q.finish(first, 'stopped');
+  assert.equal(q.view(chat).active, null);
+});

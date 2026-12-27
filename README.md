@@ -50,6 +50,16 @@ Start with **Hermes** and **Code** side by side. Click a sidebar item or press *
 - With a local fix-worker runner installed, verified background jobs post status cards and results to the originating chat, including after a reload. **View worker** opens the details. Workers are independent of the foreground stop button. See [the receipt contract](./ARCHITECTURE.md#worker-inbox-and-notifications) for API adapter requirements.
 - **Activity** shows public progress notes, tool results and live edits, then folds away. Expand the file count below a reply or finished worker report to choose a file. **Git diff** opens the run in a docked tab with line numbers and a path filter. **Working tree** switches to current files instead. Changes are measured over a time interval, so overlapping work can appear too. [Local review storage and limits](./ARCHITECTURE.md#git-reviews).
 
+## Follow live work in Agents
+
+Open **Agents** next to Hermes in the sidebar. The top card follows the current chat: the prompt, elapsed time, what Hermes is doing and which messages are waiting. A check marks a finished step, a spinning ring marks work in progress and a dotted ring marks a pending step. With a reported plan, the bar counts completed steps. Without one, the panel shows recent activity without guessing a percentage. Motion respects your system’s reduced-motion setting.
+
+- **Open chat** returns to the composer to stop the turn or manage queued prompts. A paused queue stays put until you resume it.
+- **Background workers** lists verified dispatches for this project, even from another chat. Select a worker for details. Finished runs leave the panel; their reports stay in the original chat.
+- **Schedules** opens recurring jobs. **Progress** still holds the project checklist. Existing layouts keep the former Tasks tab in place under its new name.
+
+![Agents showing a live three-step plan and one queued follow-up in an isolated test project](docs/images/agents.png)
+
 ## Chat transports
 
 **Structured streaming chat (recommended):** when the agent's API server is running (set a strong `API_SERVER_KEY` in the agent's `.env`, which enables it, then start the gateway with `hermes gateway`), the chat panel streams each turn over the agent's HTTP API instead of spawning the CLI. You get the reply token by token, per-tool start/finish steps, a stop button that cancels the run, and **approval prompts for dangerous commands right in the chat**. The bridge proxies `/api/agent/*` to `http://127.0.0.1:8642` (override with `DEVTONIC_AGENT_URL`, or the agent's `API_SERVER_PORT`) and adds the API key itself (`DEVTONIC_AGENT_KEY`, else `API_SERVER_KEY` from the environment or `$HERMES_HOME/.env`), so the key never reaches the browser. The badge in the chat header shows `api` or `cli`; hover it to see why. Set `DEVTONIC_AGENT_API=0` to always use the CLI. If the API is unavailable before submission, Chat can fall back to the CLI. A lost connection after submission is never an automatic retry: check the session first. When the agent supports session model locks, the model (including smart routing's per-prompt tier pick) is pinned on the agent session with `POST /api/sessions/{id}/model` whenever it changes, instead of being sent on every turn; the chat notes each new pin. Older agents, or a model the agent can't route, get the model per turn as before.

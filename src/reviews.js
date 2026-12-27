@@ -46,7 +46,7 @@ export function startTurn(target, setActivity, setDiff) {
   const id = crypto.randomUUID(), startedAt = Date.now();
   const baseline = begin(root,id);
   let done = false, pending = false, refreshAgain = false, lastFile;
-  const publish = entries => setActivity({ entries, live:true, startedAt, ...target });
+  const publish = (entries, plan = []) => setActivity({ entries, plan, live:true, startedAt, ...target });
   async function refresh(file) {
     if (file) lastFile = file;
     if (pending) { refreshAgain = true; return; }

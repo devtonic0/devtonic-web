@@ -1,14 +1,21 @@
 import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { agentMonitor } from '../agent-monitor.mjs';
 import { createPromptQueue } from '../prompt-queue.mjs';
 import { redactSecretText } from '../secret-requests.mjs';
 import './prompt-queue.css';
 
-export function usePromptQueue({ scope, input, setInput, composer, append, blocked, busy, launch, cancel }) {
-  const [, redraw] = useReducer(n => n + 1, 0);
+export function usePromptQueue({ scope, root, session, activity, waiting, replying,
+  input, setInput, composer, append, blocked, busy, launch, cancel }) {
+  const [revision, redraw] = useReducer(n => n + 1, 0);
   const [queue] = useState(() => createPromptQueue(redraw));
   const previous = useRef(scope);
   const { items, paused, stopping } = queue.view(scope);
+
+  React.useLayoutEffect(() => {
+    agentMonitor.publishChat({ root, session, view:queue.view(scope), activity, waiting, replying });
+  }, [root, session, queue, scope, revision, activity, waiting, replying]);
+  React.useLayoutEffect(() => () => agentMonitor.publishChat(null), []);
 
   // Drain after render, not inside a transport callback: the new turn needs
   // the previous reply in its history. take() claims the slot synchronously.

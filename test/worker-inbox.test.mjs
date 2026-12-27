@@ -17,8 +17,8 @@ function setup(t) {
   const state = {chatActiveByProject:{'/one':'original'}}, delivered = [];
   const save = patch => Object.assign(state, structuredClone(patch));
   let time = 101000;
-  const boot = (beginReview) => createWorkerInbox({beginReview, directory, fsp: fs.promises, path, load:() => structuredClone(state), save,
-    alive:async () => false, now:() => time,
+  const boot = (beginReview, onActivity, alive = () => false) => createWorkerInbox({beginReview, onActivity, directory, fsp: fs.promises, path, load:() => structuredClone(state), save,
+    alive, now:() => time,
     deliver:(target, message, patch) => { delivered.push({target,message}); save(patch); }, notify:() => {} });
   return {boot, delivered, state, report, write, dir, advance: () => { time += 30000; }};
 }
@@ -149,4 +149,35 @@ test('verified run owns one diff ID even across a restart, never loaned to a reu
   fs.utimesSync(path.join(dir,'report.json'), 222,222);
   await boot().poll();
   assert.notEqual(delivered.at(-1).message.id,'review-A');
+});
+
+test('Agents follow the verified dispatch through restart, a missing report and completion', async t => {
+  const { boot, write, report, advance } = setup(t);
+  let rows;
+  const open = () => boot(undefined, active => { rows = active; }, () => true);
+  const inbox = open();
+  await inbox.started(origin, receipt);
+  assert.equal(rows[0].id, 'TEST');
+  const restored = open();
+  await restored.poll();
+  assert.deepEqual(rows, [{ id:'TEST', root:'/one', startedAt:100000, status:'Running' }]);
+  write('state', 'done rc=0');
+  await restored.poll();
+  assert.equal(rows[0].status, 'Awaiting report');
+  advance();
+  await restored.poll();
+  assert.deepEqual(rows, []);
+  report();
+  await restored.poll();
+  assert.deepEqual(rows, []);
+});
+
+test('Agents never link a reused worker ID to the previous chat', async t => {
+  const { boot, write } = setup(t);
+  let rows;
+  const inbox = boot(undefined, active => { rows = active; }, () => true);
+  await inbox.started(origin, receipt);
+  write('started', 110); write('worker.pid', 456);
+  await inbox.poll();
+  assert.deepEqual(rows, []);
 });

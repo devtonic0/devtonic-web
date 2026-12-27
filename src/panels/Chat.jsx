@@ -353,6 +353,8 @@ export default function Chat() {
   }
 
   const prompts = usePromptQueue({
+    root, session, activity:liveAct,
+    waiting:envPrompt ? 'Needs input' : liveTurn?.approval ? 'Needs approval' : null, replying:!!liveTurn?.text,
     scope:key, input, setInput, composer, append, busy, launch:launchTurn, cancel:cancelTurn,
     blocked:!!(envPrompt || resumeOpen || root !== projectRoot),
   });

@@ -3,7 +3,7 @@ import { cleanPatch, reviewable } from './review-policy.mjs';
 
 const labels = { patch:'Edit', write_file:'Write', read_file:'Read', search_files:'Search files',
   terminal:'Run command', execute_code:'Run code', web_search:'Search the web', web_extract:'Read webpage',
-  delegate_task:'Delegate work', todo_list:'Update tasks', browser_exec:'Use browser' };
+  delegate_task:'Delegate work', todo_list:'Update plan', browser_exec:'Use browser' };
 const mayEdit = new Set(['patch','write_file','terminal','execute_code','delegate_task']);
 function describe(name, input, root) {
   let text = Object.hasOwn(labels, name) ? labels[name] : name.replaceAll('_', ' ');
@@ -36,14 +36,33 @@ export function publicEvent(frame) {
   return !!frame && visible(frame) && visible(frame.data) && frame.event !== 'tool.progress';
 }
 
+const privateMarkup = /<\/?(?:think(?:ing)?|analysis|reasoning|private)\b|<\|channel\|>/i;
+
+// CLI returns the authoritative list. Some API streams only confirm tool
+// completion; keep just the validated labels from that call until it succeeds.
+function planUpdate(value) {
+  if (!publicEvent(value) || !Array.isArray(value.todos) || value.todos.length > 200) return null;
+  const rows = new Map();
+  for (const item of value.todos) {
+    if (!publicEvent(item) || typeof item.id !== 'string' || !item.id || rows.has(item.id) ||
+        !['pending','in_progress','completed','cancelled'].includes(item.status) ||
+        typeof item.content !== 'string' || privateMarkup.test(item.content)) return null;
+    const text = redactSecretText(item.content).replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!text) return null;
+    rows.set(item.id, { text, status:item.status });
+  }
+  return { rows, merge:value.merge === true };
+}
+
 // Only public, complete commentary is a timeline entry. Unfinished answer fragments,
 // hidden channels, commands, tool payloads, previews and stderr never enter history.
 export function createActivity(root, publish, onEdit) {
   const entries = [], pending = new Map();
   let segment = '';
-  const update = () => publish([...entries]);
+  let tasks = new Map(), plan = [];
+  const update = () => publish([...entries], plan);
   function note(value) {
-    if (typeof value !== 'string' || /<\/?(?:think(?:ing)?|analysis|reasoning|private)\b|<\|channel\|>/i.test(value)) return;
+    if (typeof value !== 'string' || privateMarkup.test(value)) return;
     const text = redactSecretText(value).slice(0, 1600);
     if (!text || entries.at(-1)?.text === text) return;
     entries.push({ kind:'commentary', text });
@@ -66,8 +85,10 @@ export function createActivity(root, publish, onEdit) {
     if (type === 'tool.started' || type === 'tool_use') {
       // In CLI stream-json a tool boundary ends the preceding public text segment.
       note(segment); segment = '';
-      const info = describe(name, data.input ?? data.args ?? data.arguments, root);
-      pending.set(id, { index:entries.length, started:Date.now(), info });
+      const args = data.input ?? data.args ?? data.arguments;
+      const info = describe(name, args, root);
+      const proposed = name === 'todo_list' ? planUpdate(args) : null;
+      pending.set(id, { index:entries.length, started:Date.now(), info, proposed });
       entries.push({ ...info, kind:'tool', live:true });
       update();
       return;
@@ -79,6 +100,13 @@ export function createActivity(root, publish, onEdit) {
       try { result = JSON.parse(result); } catch { result = null; } // CLI may truncate tool results.
     }
     const failed = type === 'tool.failed' || data.is_error || data.error || result?.exit_code || result?.error || result?.success === false || result?.ok === false;
+    if (!failed && name === 'todo_list') {
+      const change = data.output == null ? task?.proposed : planUpdate(result);
+      if (change) {
+        tasks = change.merge ? new Map([...tasks, ...change.rows]) : change.rows;
+        plan = [...tasks.values()].filter(row => row.status !== 'cancelled');
+      }
+    }
     const info = task?.info ?? describe(name, null, root);
     const ms = Number.isFinite(data.duration_ms) ? data.duration_ms : task ? Date.now() - task.started : null;
     const step = { ...info, kind:failed ? 'error' : 'tool', ms };

@@ -1,22 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Blocks, Boxes, ChartNoAxesCombined, ChevronDown,
   CircleHelp, CirclePlus, Database, FileCode2, FileDiff, FolderOpen, FolderSync, GitBranch, Globe,
-  KeyRound, ListChecks, MessageSquare, Moon, Network, NotebookPen, PanelLeft,
+  KeyRound, Bot, CalendarClock, MessageSquare, Moon, Network, NotebookPen, PanelLeft,
   PanelsTopLeft, RefreshCw, Search, Server, Settings2, SlidersHorizontal, SquareTerminal,
   Sun, Users, Waypoints, Workflow, X } from 'lucide-react';
+import { AgentIndicator } from './panels/Agents.jsx';
 import { DragDropDiv } from 'rc-dock';
 import logo from '../assets/logo-small.png';
 import { loadSettings, saveSettings, recentProjects } from './store.js';
 
 const icons = { chat: MessageSquare, code: FileCode2, git: GitBranch, review: FileDiff, terminal: SquareTerminal,
-  tasks: ListChecks, progress: ChartNoAxesCombined, notes: NotebookPen, map: Boxes, browser: Globe,
+  tasks: Bot, schedules: CalendarClock, progress: ChartNoAxesCombined, notes: NotebookPen, map: Boxes, browser: Globe,
   servers: Server, database: Database, procs: Activity, config: SlidersHorizontal, secrets: KeyRound,
   workers: Users, arch: Network, features: Blocks, flow: Workflow, workspace: PanelsTopLeft,
   usage: Waypoints,
   settings: Settings2, help: CircleHelp };
 const groups = {
-  Workspace: ['chat', 'code', 'terminal', 'git', 'servers', 'browser'],
-  Project: ['tasks', 'progress', 'notes', 'map', 'database'],
+  Workspace: ['chat', 'tasks', 'code', 'terminal', 'git', 'servers', 'browser'],
+  Project: ['progress', 'notes', 'map', 'database'],
   Hermes: ['config', 'usage', 'workers'],
 };
 
@@ -68,7 +69,7 @@ export default function Navigation({ tabs, open, drag, project, actions, theme, 
     return <DragDropDiv key={id} className="module-drag" onDragStartT={event => drag(id, event)}>
       <button title={`${label} — click to open or drag into a pane`} aria-label={label} data-panel={id}
         aria-pressed={active.includes(id)} onClick={() => open(id)}>
-        <PanelLabel id={id} label={label} />
+        <PanelLabel id={id} label={label} />{id === 'tasks' && <AgentIndicator />}
       </button>
     </DragDropDiv>;
   }

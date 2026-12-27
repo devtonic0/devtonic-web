@@ -5,12 +5,24 @@ import { redactSecretText } from './secret-requests.mjs';
 // bind a dispatch receipt to a verified PID, then to the runner's start time.
 const validId = id => typeof id === 'string' && /^[\w-][\w.-]*$/.test(id) && !Object.hasOwn(Object.prototype, id);
 
-export function createWorkerInbox({ directory, fsp, path, load, save, deliver, notify, alive, beginReview, now = Date.now }) {
+export function createWorkerInbox({ directory, fsp, path, load, save, deliver, notify, alive, beginReview, onActivity, now = Date.now }) {
   const initial = load();
   const pending = initial.pendingWorkers ?? {};
   const seen = initial.workerReportsSeen ?? {};
   let firstInstall = !initial.workerReportsSeen;
   const missingSince = new Map();
+  // Status is transient. Do not persist process state or revive a stale
+  // 'running' badge on restart before checking the worker's identity.
+  const status = new WeakMap();
+  function publish() {
+    if (!onActivity) return;
+    const rows = [];
+    for (const [id, run] of Object.entries(pending)) {
+      if (!status.has(run) || run.warned) continue;
+      rows.push({ id, root:run.target.root, startedAt:run.start ? run.start * 1000 : null, status:status.get(run) });
+    }
+    onActivity(rows);
+  }
   const snapshot = () => ({ pendingWorkers: pending, workerReportsSeen: seen });
   async function read(id, file) {
     try { return (await fsp.readFile(path.join(directory, id, file), 'utf8')).trim(); }
@@ -30,16 +42,23 @@ export function createWorkerInbox({ directory, fsp, path, load, save, deliver, n
     missingSince.delete(id);
     deliver(target, { who: 'worker', workerId: id, status: 'started',
       text: `Started ${id} in the background. Its result will appear in this chat.` }, snapshot());
+    status.set(pending[id], 'Starting');
+    publish();
   }
 
   async function checkMissing(id, run) {
     if (run.warned) return;
-    if (await read(id, 'state') === 'running' && await alive(run.pid)) {
+    const [owner, state] = await Promise.all([identity(id, run.pid), read(id, 'state')]);
+    const matches = owner && (!run.start || run.start === owner.start);
+    if (matches && state === 'running' && await alive(run.pid)) {
+      status.set(run, run.start ? 'Running' : 'Starting');
       missingSince.delete(id);
       return;
     }
     // The runner sets done before writing the report. Don't discard the
     // binding after a warning: a late report must reach this same chat.
+    if (matches) status.set(run, run.start ? 'Awaiting report' : 'Starting');
+    else status.delete(run);
     if (!missingSince.has(id)) missingSince.set(id, now());
     if (now() - missingSince.get(id) < 15000) return;
     run.warned = true;
@@ -96,6 +115,7 @@ export function createWorkerInbox({ directory, fsp, path, load, save, deliver, n
     await Promise.all(Object.entries(pending).filter(([id]) => validId(id)).map(([id, run]) => checkMissing(id, run)));
     if (changed) save(snapshot());
     firstInstall = false;
+    publish();
   }
 
   // Keep a slow bridge from interleaving a poll with a receipt or queuing

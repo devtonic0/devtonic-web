@@ -6,7 +6,9 @@ export function createPromptQueue(changed = () => {}) {
   const has = key => pending.some(item => item.key === key);
   return {
     view(key) {
-      return { items:pending.filter(item => item.key === key), paused:paused.has(key), stopping };
+      const current = active?.key === key ? active : null;
+      return { active:current, items:pending.filter(item => item.key === key),
+        paused:paused.has(key), stopping:!!current && stopping };
     },
     add(key, text, interrupt = false) {
       text = text.trim();
@@ -25,6 +27,7 @@ export function createPromptQueue(changed = () => {}) {
       const index = pending.findIndex(item => item.key === key);
       if (index < 0) return null;
       [active] = pending.splice(index, 1);
+      active.startedAt = Date.now();
       changed();
       return active;
     },

@@ -23,7 +23,7 @@ const skip = !fs.existsSync(DIST_INDEX)
 
 // Include every panel, including those only available through the finder.
 const PANELS = [
-  'Hermes', 'Tasks', 'Workers', 'Usage', 'Servers', 'Processes', 'Map', 'Browser',
+  'Hermes', 'Agents', 'Schedules', 'Workers', 'Usage', 'Servers', 'Processes', 'Map', 'Browser',
   'Architecture', 'Features', 'Progress', 'Terminal', 'Git', 'Git diff', 'Database', 'Flow',
   'Notes', 'Code', 'Config', 'Secrets', 'Workspace', 'Settings', 'Help',
 ];
@@ -114,7 +114,7 @@ test("ui smoke: every panel renders without console errors", { skip, timeout: 12
       }
     }
 
-    // Let polling panels (Tasks, Usage, Workers, worker-report poller) tick.
+    // Let polling panels (Schedules, Usage, Workers, worker-report poller) tick.
     await new Promise(r => setTimeout(r, 4500));
     const real = errors.filter(e => !ignorable(e));
     assert.deepEqual(real, [], `console errors:\n${real.join("\n")}`);
@@ -199,14 +199,23 @@ if (!args.includes('--create-if-missing')) {
   process.exit(1);
 }
 const prompt = process.argv[process.argv.indexOf('-q')+1];
-const token = prompt.match(/queue-test-[a-z]+$/)?.[0];
+const token = prompt.endsWith('Add inline validation to the signup form') ? 'queue-test-wait'
+  : prompt.endsWith('Check the form on mobile') ? 'queue-test-later'
+  : prompt.endsWith('Check keyboard navigation first') ? 'queue-test-first'
+  : prompt.match(/queue-test-[a-z]+$/)?.[0];
 if (token) {
   fs.appendFileSync(dir+'/turns',token+'\\n');
   if (token.endsWith('wait')) {
     process.on('SIGINT', () => setTimeout(() => {
       fs.appendFileSync(dir+'/turns','stopped\\n'); process.exit(130);
     },250));
-    emit({type:'tool_use',name:'read_file',tool_call_id:'queue'});
+    emit({type:'tool_use',name:'todo_list',tool_call_id:'plan'});
+    emit({type:'tool_result',name:'todo_list',tool_call_id:'plan',output:JSON.stringify({todos:[
+      {id:'a',status:'completed',content:'Trace form submission'},
+      {id:'b',status:'in_progress',content:'Update input validation'},
+      {id:'c',status:'pending',content:'Run regression tests'},
+    ]})});
+    emit({type:'tool_use',name:'read_file',tool_call_id:'queue',input:{path:'src/Form.jsx'}});
     setTimeout(()=>process.exit(1),20000);
   } else {
     emit({type:'result',exit_code:0,text:'Finished '+token});
@@ -298,6 +307,11 @@ setTimeout(()=>process.exit(1),30000).unref();
   await until(`${chat}.includes('QA-JOB')`,'confirmed dispatch before final result');
   await until(`document.querySelector('.activity-body')?.textContent.includes('update the theme')`, 'live commentary');
   await until(`document.querySelector('.live-patch')?.textContent.includes('blueFixtureLine')`, 'live edit preview');
+  await click('[data-panel=tasks]');
+  await until(`!!document.querySelector('.agent-worker') && !!document.querySelector('.agent-turn .scanning')`, 'turn and worker without a plan');
+  assert.equal(await js(`!!document.querySelector('.agents-panel [role=progressbar]')`), false);
+  assert.doesNotMatch(await js(`document.querySelector('.agents-panel').innerText`), /blueFixtureLine|dispatch-fix|private.md/);
+  await click(`${tab('tasks')} .dock-tab-close-btn`);
   assert.equal(await js(`getComputedStyle(document.querySelector('.worker-link')).opacity`), '1');
   assert.ok(await js(`document.querySelector('.project-switch').disabled && document.querySelector('.session-select').disabled`));
   await type('Keep this draft');
@@ -327,6 +341,7 @@ setTimeout(()=>process.exit(1),30000).unref();
   assert.equal(await draft(),''); await choose('Original'); assert.equal(await draft(),'Keep this draft');
   await find('another-project',true);
   assert.equal(await draft(),'');await type('different draft');
+  assert.equal(await js(`!!document.querySelector('[data-panel=tasks] .agent-indicator')`),false);
   await find('demo-project',true);assert.equal(await draft(),'Keep this draft');
   await choose('Other'); await load(false);
   assert.deepEqual(await groups(),moved);
@@ -334,9 +349,10 @@ setTimeout(()=>process.exit(1),30000).unref();
   fs.writeFileSync(path.join(root,'job.js'),'workerFixtureLine\n');
   fs.writeFileSync(path.join(root,'job2.js'),'secondWorkerFile\n' + 'line\n'.repeat(350));
 
-  await click('[data-panel=workers]');
-  await until(`!!document.querySelector('.worker-row')`, 'worker list');
-  await click('.worker-row');
+  await click('[data-panel=tasks]');
+  await until(`document.querySelector('.agent-worker')?.textContent.includes('QA-JOB')`, 'project worker in Agents');
+  await click('.agent-worker');
+  await click(`${tab('tasks')} .dock-tab-close-btn`);
   await until(`document.querySelector('.worker-detail .live-patch')?.textContent.includes('secondWorkerFile')`, 'live worker changes');
   await click(`${tab('workers')} .dock-tab-close-btn`);
   git('add','job.js','job2.js'); git('commit','-qm','worker');
@@ -400,17 +416,33 @@ setTimeout(()=>process.exit(1),30000).unref();
     await until(`document.querySelector('.chat-input').value === ${JSON.stringify(text)}`, 'new draft');
   };
   const holdTurn = async () => {
-    await queueType('queue-test-wait'); await click('.composer .send-btn');
+    await queueType('Add inline validation to the signup form'); await click('.composer .send-btn');
     await until(`document.querySelector('.activity-body')?.textContent.includes('Read')`, 'waiting turn');
   };
   await holdTurn();
-  await queueType('queue-test-later');
+  await queueType('Check the form on mobile');
   await js(`document.querySelector('.chat-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))`);
-  await until(`document.querySelector('.queue-row')?.textContent.includes('queue-test-later')`, 'queued via Enter');
+  await until(`document.querySelector('.queue-row')?.textContent.includes('Check the form on mobile')`, 'queued via Enter');
   await queueType('queue-test-drop'); await click('.queue-add');
   await click('.queue-row:last-child button');
   assert.deepEqual(turns(), ['queue-test-wait']);
-  await queueType('queue-test-first');
+  await queueType('Check keyboard navigation first');
+  await click('[data-panel=tasks]');
+  await until(`document.querySelector('.agent-turn')?.innerText.includes('Update input validation')`, 'open live plan mid-run');
+  const agents = () => js(`document.querySelector('.agents-panel').innerText`);
+  assert.match(await agents(), /Add inline validation to the signup form/);
+  assert.match(await agents(), /1 of 3/);
+  assert.match(await agents(), /Check the form on mobile/);
+  assert.doesNotMatch(await agents(), /Check keyboard navigation first|queue-test-drop|QA-JOB/);
+  assert.equal(await js(`document.querySelector('.agents-panel [role=progressbar]').getAttribute('aria-valuenow')`),'1');
+  assert.ok(await js(`['.agent-steps .in_progress svg','.agent-steps .pending svg','.agent-dots i'].every(selector =>
+    document.querySelector('.agents-panel').querySelector(selector).getAnimations().length > 0) || matchMedia('(prefers-reduced-motion: reduce)').matches`));
+  await until(`document.querySelector('.agent-turn .agent-elapsed')?.textContent !== '00:00'`, 'live elapsed clock');
+  if (process.env.DEVTONIC_TEST_IMAGES) {
+    const { data } = await send('Page.captureScreenshot', { format:'png' });
+    fs.writeFileSync(path.join(process.env.DEVTONIC_TEST_IMAGES, 'agents-web.png'), Buffer.from(data, 'base64'));
+  }
+  await click('.agent-chat');
   await click('.queue-interrupt');
   await queueType('unsent draft');
   await until(`document.querySelector('.chat-scroll').innerText.includes('Finished queue-test-later')`, 'interrupt then drain');
@@ -421,9 +453,23 @@ setTimeout(()=>process.exit(1),30000).unref();
   await queueType('queue-test-resumed'); await click('.queue-add'); await click('.stop-turn');
   await until(`!!document.querySelector('.queue-resume:enabled')`, 'manual stop holds remaining queue');
   assert.equal(turns().at(-1),'stopped');
+  await click('[data-panel=tasks]');
+  assert.match(await agents(), /Paused/);
+  assert.equal(await js(`document.querySelector('.agent-queue').getAnimations({subtree:true}).length`),0);
+  assert.match(await agents(), /queue-test-resumed/);
+  assert.doesNotMatch(await agents(), /Update input validation/);
+  await click('.agent-chat');
   await click('.queue-resume');
   await until(`document.querySelector('.chat-scroll').innerText.includes('Finished queue-test-resumed')`, 'resume after manual stop');
   assert.equal(turns().at(-1),'queue-test-resumed');
+  await click('[data-panel=tasks]');
+  await until(`document.querySelector('.agents-panel')?.innerText.includes('No agents running')`, 'finished runs leave Agents');
+  assert.equal(await js(`!!document.querySelector('[data-panel=tasks] .agent-indicator')`),false);
+  await click('.agent-schedules');
+  await until(`!!document.querySelector(${JSON.stringify(tab('schedules'))})`, 'schedules still available');
+  await click(`${tab('schedules')} .dock-tab-close-btn`);
+  await click(`${tab('tasks')} .dock-tab-close-btn`);
+  await click('[data-panel=chat]');
 
   await find('another-project',true);
   await until(`!document.querySelector('#review')?.innerText.includes('workerFixtureLine')`, 'clear the previous project review');
@@ -528,6 +574,13 @@ test('workspace: resume an API session, approve one step, and handle a names-onl
   };
   await submitPrompt('Wait here');
   await until(`!!document.querySelector('.queue-row')`, 'queued during approval');
+  await send('Emulation.setEmulatedMedia',{features:[{ name:'prefers-reduced-motion',value:'reduce' }]});
+  await js(`document.querySelector('[data-panel=tasks]').click()`);
+  await until(`document.querySelector('.agents-panel')?.innerText.includes('Needs approval')`, 'approval in Agents');
+  assert.doesNotMatch(await js(`document.querySelector('.agents-panel').innerText`), /private-approval-command|private-hidden-event|%/);
+  assert.equal(await js(`document.querySelector('.agents-panel').getAnimations({subtree:true}).length`),0);
+  await js(`document.querySelector('.agent-chat').click()`);
+  await send('Emulation.setEmulatedMedia',{features:[]});
   await js(`document.querySelector('.approval-actions button').click()`);
   await until(`document.querySelector('.chat-scroll').innerText.includes('All done.')`, 'completed stream');
   await until(`document.querySelector('.env-modal')?.innerText.includes('QA_FIXTURE_KEY')`, 'names-only request');

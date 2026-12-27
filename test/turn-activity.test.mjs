@@ -59,3 +59,62 @@ test('edit paths from V4A headers only, no invented success for an interrupted s
   assert.equal(f.finish()[0].kind,'interrupted');
   assert.doesNotMatch(JSON.stringify(f.latest()), /PRIVATE-BODY/);
 });
+
+test('Agents show confirmed public plan steps only for the live turn', () => {
+  let plan;
+  const feed = createActivity('/project', (_, rows) => { plan = rows; }, () => {});
+  const todos = [
+    { id:'a', content:'Find the form', status:'completed', debug:'NEVER-RAW' },
+    { id:'b', content:'Update validation', status:'in_progress' },
+    { id:'c', content:'Check API_KEY=NEVER-RAW', status:'pending' },
+    { id:'skip', content:'Removed', status:'cancelled' },
+  ];
+  const result = { type:'tool_result', name:'todo_list', output:JSON.stringify({todos}) };
+  feed.event({ type:'tool_use', name:'todo_list', input:{todos} });
+  assert.deepEqual(plan, []);
+  feed.event(result);
+  assert.deepEqual(plan, [
+    { text:'Find the form', status:'completed' },
+    { text:'Update validation', status:'in_progress' },
+    { text:'Check API_KEY=[redacted]', status:'pending' },
+  ]);
+  const before = plan;
+  for (const changes of [{hidden:true}, {is_error:true}, {output:'truncated'}, {name:'terminal'}]) {
+    feed.event({ ...result, output:'{"todos":[]}', ...changes });
+    assert.deepEqual(plan, before);
+  }
+  assert.doesNotMatch(JSON.stringify(feed.finish()), /Find the form|NEVER-RAW/);
+  feed.event({ ...result, output:'{"todos":[]}' });
+  assert.deepEqual(plan, []);
+});
+
+test('API plan updates wait for matching success, merge by ID and reject private labels', () => {
+  let plan;
+  const feed = createActivity('/project', (_, rows) => { plan = rows; }, () => {});
+  const start = (id, todos, merge = false) => feed.event({event:'tool.started', data:{
+    tool_name:'todo_list', tool_call_id:id, args:{todos, merge} }});
+  const end = (id, event = 'tool.completed') => feed.event({event, data:{tool_name:'todo_list', tool_call_id:id}});
+  const a = {id:'a', content:'First', status:'in_progress'};
+  start('1', [a, {id:'b', content:'Next', status:'pending'}]);
+  end('other');
+  assert.deepEqual(plan, []);
+  end('1');
+  start('2', [{...a, status:'completed'}], true);
+  end('2');
+  assert.deepEqual(plan, [{text:'First',status:'completed'}, {text:'Next',status:'pending'}]);
+  start('3', []); end('3','tool.failed');
+  assert.equal(plan.length, 2);
+  start('4', [{...a, content:'<analysis>do not show</analysis>'}]); end('4');
+  assert.doesNotMatch(JSON.stringify(plan), /do not show/);
+});
+
+test('hidden plan payloads cannot replace public steps or leak through API inputs', () => {
+  let plan;
+  const feed = createActivity('/project', (_, rows) => { plan = rows; }, () => {});
+  const todos = [{ id:'a', status:'pending', content:'Hidden payload' }];
+  feed.event({type:'tool_result', name:'todo_list', output:JSON.stringify({ private:true, todos })});
+  assert.deepEqual(plan, []);
+  feed.event({event:'tool.started', data:{ tool_name:'todo_list', args:{ channel:'analysis', todos } }});
+  feed.event({event:'tool.completed', data:{ tool_name:'todo_list' }});
+  assert.deepEqual(plan, []);
+});

@@ -26,7 +26,9 @@ import Help from "./panels/Help.jsx";
 import Processes from "./panels/Processes.jsx";
 import Workers, { openWorker } from "./panels/Workers.jsx";
 import Servers from "./panels/Servers.jsx";
-import Tasks from "./panels/Tasks.jsx";
+import Agents from './panels/Agents.jsx';
+import Schedules from './panels/Schedules.jsx';
+import { agentMonitor } from './agent-monitor.mjs';
 import Autosetup from "./panels/Autosetup.jsx";
 import { lazyPanel } from "./panels/lazy.jsx";
 
@@ -44,7 +46,9 @@ import { shouldShowWizard, shouldShowBanner } from "./platform/onboarding-model.
 const TABS = {
   chat: { label: "Hermes", content: <Chat /> },
   usage: { label: "Usage", content: <Usage /> },
-  tasks: { label: "Tasks", content: <Tasks /> },
+  // Keep the saved dock ID so existing split layouts reopen in place.
+  tasks: { label: "Agents", content: <Agents /> },
+  schedules: { label: "Schedules", content: <Schedules /> },
   workers: { label: "Workers", content: <Workers /> },
   procs: { label: "Processes", content: <Processes /> },
   servers: { label: "Servers", content: <Servers /> },
@@ -148,6 +152,7 @@ export default function App() {
     const inbox = createWorkerInbox({
       fsp: window.require('fs').promises, path,
       directory: path.join(process.env.HERMES_HOME || path.join(window.require('os').homedir(), '.hermes'), 'fix-workers'),
+      onActivity: agentMonitor.publishWorkers,
       load: loadSettings, save: saveSettings, deliver: deliverWorker, beginReview: beginWorkerReview,
       async alive(pid) { try { await process.kill(pid, 0); return true; } catch { return false; } },
       notify(id, status, text) {
