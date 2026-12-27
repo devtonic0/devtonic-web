@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { loadSettings, saveSettings } from "../store.js";
+import { bus, loadSettings, saveSettings } from "../store.js";
 import {
   USAGE_READER, buckets, costText, dailyAlert, equivalentText, parseUsageLog, summarizeUsage,
   threshold, usagePaths, usageWindow,
@@ -106,6 +106,15 @@ export default function Usage() {
   const [refresh, setRefresh] = useState(0);
   const [finding, setFinding] = useState(false);
   const [lookupError, setLookupError] = useState("");
+  const lookup = useRef(0);
+
+  // rc-dock can reuse a closed tab's React tree on immediate reopen. Invalidate
+  // the request on close, not on a pane move or a switch to another tab.
+  useEffect(() => bus.on('tab-closed', id => {
+    if (id !== 'usage') return;
+    lookup.current++;
+    setFinding(false);
+  }), []);
 
   useEffect(() => {
     let live = true, pending = false;
@@ -145,21 +154,22 @@ export default function Usage() {
   }
 
   async function findPrices() {
+    const version = ++lookup.current;
+    const current = () => panel.current && version === lookup.current;
     setFinding(true);
     setLookupError("");
     try {
       // Match all 30 days once, so switching the visible range is local.
       const rates = await discoverRates(data.rows);
-      // React clears this instance's ref on unmount. A reopened panel owns its own lookup.
-      if (!panel.current) return;
+      if (!current()) return;
       if (!Object.keys(rates).length) {
         setLookupError("No matching list prices. Previous rates kept. Set missing rates by model below.");
       } else {
         save({ usageCatalog: { rates, updated: Date.now() } });
       }
     } catch {
-      if (panel.current) setLookupError("Could not load prices from models.dev. Previous rates kept. Retry or set rates manually.");
-    } finally { if (panel.current) setFinding(false); }
+      if (current()) setLookupError("Could not load prices from models.dev. Previous rates kept. Retry or set rates manually.");
+    } finally { if (current()) setFinding(false); }
   }
 
   const catalog = settings.usageCatalog;
