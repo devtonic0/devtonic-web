@@ -101,6 +101,10 @@ The bridge listens on IPv4 loopback only and checks the Host and any Origin befo
 - A matching `report.json` (`fix_id`, `started_at`, boolean `ok`, optional `summary`) is delivered once to the initiating chat, even after a reload. The marker and message share one settings update. Incomplete files are retried. A stopped worker missing its report gets one warning; a late report can still arrive. On initial install old untracked reports are primed silently. Later untracked reports need a known `workdir` and active conversation for that project; there is no fallback to an unrelated visible chat.
 - Web Notifications require opt-in under **Settings → notifications** and a hidden or unfocused tab. Clicking a notification or a worker card opens that worker. Polling runs only with the page open; the next load catches up. Concurrent tabs do not coordinate writes to the shared settings file.
 
+## Usage pricing
+
+`src/panels/usage-prices.mjs` downloads the public models.dev index on demand without credentials, referrer, usage data or model IDs. `usageCatalog` in local settings stores only matching USD-per-million rates and their retrieval time. A failed request keeps prior rates. `usage-data.mjs` applies explicit `usageRates` fields over catalog fields without altering recorded amounts. It requires rates for all used buckets and separates subscription equivalents from spend. No inferred per-call context tiers, private discounts or request fees are included.
+
 ## Known v0 compromises
 
 - Settings live in memory: `store.js` reads `~/.hermes-mission-control.json` once at boot (top-level await) into the cache in `src/platform/settings-model.js`; `loadSettings()` returns a copy from memory and `saveSettings()` updates memory synchronously, then persists through `fs.promises` with coalesced background writes (`flushSettings()` / `reloadSettings()` cover tests and external edits such as a workspace import). A crash between a save and its background write can lose that write.
