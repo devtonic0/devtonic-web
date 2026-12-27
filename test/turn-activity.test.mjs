@@ -84,6 +84,7 @@ test('Agents show confirmed public plan steps only for the live turn', () => {
     assert.deepEqual(plan, before);
   }
   assert.doesNotMatch(JSON.stringify(feed.finish()), /Find the form|NEVER-RAW/);
+  feed.event({ type:'tool_use', name:'todo_list', input:{todos:[]} });
   feed.event({ ...result, output:'{"todos":[]}' });
   assert.deepEqual(plan, []);
 });
@@ -117,4 +118,58 @@ test('hidden plan payloads cannot replace public steps or leak through API input
   feed.event({event:'tool.started', data:{ tool_name:'todo_list', args:{ channel:'analysis', todos } }});
   feed.event({event:'tool.completed', data:{ tool_name:'todo_list' }});
   assert.deepEqual(plan, []);
+});
+
+test('session reads and older worker-chain items never enter a new prompt plan', () => {
+  let plan;
+  const feed = createActivity('/project', (_, rows) => { plan = rows; }, () => {});
+  const old = {id:'old', status:'pending', content:'Unrelated project history'};
+  const item = {id:'build', status:'in_progress', content:'Build the app'};
+  const start = (id, input) => feed.event({type:'tool_use', name:'todo_list', tool_call_id:id, input});
+  const end = (id, todos, revision) => feed.event({type:'tool_result', name:'todo_list', tool_call_id:id,
+    output:JSON.stringify({todos, revision})});
+  start('read', {}); end('read', [old], 1);
+  assert.deepEqual(plan, []);
+  start('merge', {merge:true, todos:[item]}); end('merge', [old,item], 2);
+  assert.deepEqual(plan.map(p => p.text), ['Build the app']);
+  start('2', {merge:true, todos:[{id:'build',status:'completed'}]});
+  start('3', {merge:true, todos:[{id:'build',status:'completed'}, {id:'test',content:'Check worker output',status:'in_progress'}]});
+  end('3', [old,{...item,status:'completed'},{id:'test',content:'Check worker output',status:'in_progress'}], 4);
+  end('2', [old,item], 3);
+  assert.deepEqual(plan.map(p => p.status), ['completed','in_progress']);
+  end('orphan', [old], 5);
+  assert.deepEqual(plan.map(p => p.text), ['Build the app','Check worker output']);
+  start('replace', {todos:[]}); end('replace', [], 6);
+  assert.deepEqual(plan, []);
+});
+
+test('parallel merges confirm distinct step IDs without rolling back the latest worker snapshot', () => {
+  let plan;
+  const feed = createActivity('/project', (_, rows) => { plan = rows; }, () => {});
+  const a = { id:'a', content:'Build', status:'in_progress' };
+  const b = { id:'b', content:'Package', status:'pending' };
+  for (const item of [a,b]) feed.event({type:'tool_use', name:'todo_list', tool_call_id:item.id, input:{merge:true,todos:[item]}});
+  const end = (id,todos,revision) => feed.event({type:'tool_result', name:'todo_list', tool_call_id:id, output:{todos,revision}});
+  end('b', [{...a,status:'completed'}, b, {...b,id:'old',content:'Old plan'}], 2);
+  assert.deepEqual(plan.map(p => p.text), ['Package']);
+  end('a', [a], 1);
+  assert.deepEqual(plan, [{text:'Build',status:'completed'}, {text:'Package',status:'pending'}]);
+});
+
+test('a successful capped CLI response uses only the matching write, never the truncated text', () => {
+  let plan;
+  const feed = createActivity('/project', (_, rows) => { plan = rows; }, () => {});
+  const todos = [{id:'one',content:'Start worker',status:'in_progress'}, {id:'two',content:'Verify worker',status:'pending'}];
+  const start = (id, input) => feed.event({type:'tool_use', name:'todo_list',tool_call_id:id,input});
+  const finish = (id, is_error) => feed.event({type:'tool_result', name:'todo_list', tool_call_id:id,
+    output:'{"todos":['.padEnd(5000, ' ')+'...', is_error});
+  start('a',{todos}); finish('a',false);
+  assert.deepEqual(plan.map(p => p.status), ['in_progress','pending']);
+  start('b',{todos:[]}); finish('b',true);
+  assert.equal(plan.length,2);
+  start('c',{merge:true, todos:[{id:'one',status:'completed'},{id:'two',status:'in_progress'}]}); finish('c',false);
+  assert.deepEqual(plan.map(p => p.status), ['completed','in_progress']);
+  start('d',{todos:[]});
+  feed.event({type:'tool_result', name:'todo_list', tool_call_id:'d', output:'not JSON'});
+  assert.equal(plan.length,2);
 });

@@ -36,7 +36,15 @@
 .agent-steps li:not(:last-child) { padding-bottom:11px }
 .agent-steps li:not(:last-child)::after { content:''; position:absolute; top:19px; bottom:0; left:7px; width:1px; background:var(--border2) }
 .agent-steps svg { margin-top:2px }
-.agent-steps .completed svg { color:var(--ok); stroke-width:2.5 }
+.agent-steps .completed svg { color:var(--ok); stroke-width:2.5; animation:agent-complete .4s ease-out }
+.agents-panel .agent-open-tasks { padding:2px 0; color:var(--ink) }
+.prompt-tasks .agent-steps li { padding-block:8px; align-items:baseline }
+.prompt-tasks .agent-steps li:not(:last-child)::after { top:28px; bottom:-5px }
+.prompt-tasks .agent-steps svg { align-self:flex-start }
+.prompt-tasks .agent-steps .agent-excerpt { display:block; line-height:1.55 }
+.task-state { margin-left:auto; flex:none; font-size:11px; color:var(--dim) }
+.completed .task-state { color:var(--ok) }
+.in_progress .task-state { color:var(--ink) }
 .agent-steps .error svg { color:var(--red) }
 .agent-steps .in_progress { color:var(--text); font-weight:550 }
 .agent-steps .in_progress svg { color:var(--accent) }
@@ -65,12 +73,15 @@
 .agent-dots i { width:3px; height:3px; border-radius:50%; background:currentColor; animation:agent-breathe 1.6s ease-in-out infinite }
 :is(.agent-bars,.agent-dots) i:nth-child(2) { animation-delay:-.55s }
 :is(.agent-bars,.agent-dots) i:nth-child(3) { animation-delay:-.3s }
+@keyframes agent-complete { from { opacity:0; transform:scale(.55) } 60% { transform:scale(1.22) } to { opacity:1; transform:scale(1) } }
 @keyframes agent-spin { to { transform:rotate(360deg) } }
 @keyframes agent-breathe { 50% { opacity:.35 } }
 @keyframes agent-bars { 0% { transform:scaleY(.3) } 55% { transform:scaleY(1) } 100% { transform:scaleY(.5) } }
 @keyframes agent-scan { from { transform:translateX(-100%) } to { transform:translateX(270%) } }
 @keyframes agent-glow { 50% { box-shadow:0 0 0 4px var(--selected) } }
 @container agents (max-width:320px) {
+  .prompt-tasks .agent-steps li { display:grid; grid-template-columns:15px 1fr; gap:2px 10px }
+  .task-state { grid-column:2; margin-left:0 }
   .agent-scroll { padding:9px }
   .agents-panel header { padding:7px 9px }
   .agent-turn, .agent-queue, .agent-card > .agent-line, .agents-panel .agent-worker { padding:12px }

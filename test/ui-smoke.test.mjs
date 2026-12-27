@@ -23,7 +23,7 @@ const skip = !fs.existsSync(DIST_INDEX)
 
 // Include every panel, including those only available through the finder.
 const PANELS = [
-  'Hermes', 'Agents', 'Schedules', 'Workers', 'Usage', 'Servers', 'Processes', 'Map', 'Browser',
+  'Hermes', 'Agents', 'Tasks', 'Schedules', 'Workers', 'Usage', 'Servers', 'Processes', 'Map', 'Browser',
   'Architecture', 'Features', 'Progress', 'Terminal', 'Git', 'Git diff', 'Database', 'Flow',
   'Notes', 'Code', 'Config', 'Secrets', 'Workspace', 'Settings', 'Help',
 ];
@@ -209,12 +209,24 @@ if (token) {
     process.on('SIGINT', () => setTimeout(() => {
       fs.appendFileSync(dir+'/turns','stopped\\n'); process.exit(130);
     },250));
-    emit({type:'tool_use',name:'todo_list',tool_call_id:'plan'});
-    emit({type:'tool_result',name:'todo_list',tool_call_id:'plan',output:JSON.stringify({todos:[
+    const publish = (todos, revision) => {
+      const tool_call_id = 'plan'+revision;
+      emit({type:'tool_use',name:'todo_list',tool_call_id,input:{todos,merge:false}});
+      emit({type:'tool_result',name:'todo_list',tool_call_id,output:JSON.stringify({todos,revision})});
+    };
+    const steps = [
       {id:'a',status:'completed',content:'Trace form submission'},
       {id:'b',status:'in_progress',content:'Update input validation'},
       {id:'c',status:'pending',content:'Run regression tests'},
-    ]})});
+    ];
+    if (prompt.includes('todo_list') && prompt.includes('merge:false')) fs.writeFileSync(dir+'/has-guidance','ok');
+    publish(steps,1);
+    const advance = setInterval(() => {
+      if (!fs.existsSync(dir+'/advance')) return;
+      clearInterval(advance);
+      fs.unlinkSync(dir+'/advance');
+      publish([steps[0],{...steps[1],status:'completed'},{...steps[2],status:'in_progress'}],2);
+    }, 50);
     emit({type:'tool_use',name:'read_file',tool_call_id:'queue',input:{path:'src/Form.jsx'}});
     setTimeout(()=>process.exit(1),20000);
   } else {
@@ -442,6 +454,24 @@ setTimeout(()=>process.exit(1),30000).unref();
     const { data } = await send('Page.captureScreenshot', { format:'png' });
     fs.writeFileSync(path.join(process.env.DEVTONIC_TEST_IMAGES, 'agents-web.png'), Buffer.from(data, 'base64'));
   }
+  assert.equal(await js(`document.querySelector('[data-panel=tasks]').getAttribute('aria-label')`),'Agents');
+  assert.equal(await js(`document.querySelector('[data-panel=plan]')?.getAttribute('aria-label')`),'Tasks');
+  assert.ok(fs.existsSync(path.join(worker,'has-guidance')), 'request a new plan for this prompt');
+  await click('.agent-open-tasks');
+  await until(`document.querySelector('.prompt-tasks')?.innerText.includes('Update input validation')`, 'only the current checklist');
+  const taskText = () => js(`document.querySelector('.prompt-tasks').innerText`);
+  assert.doesNotMatch(await taskText(), /Check the form on mobile|Check keyboard navigation first|QA-JOB|Read src|ship it/);
+  assert.deepEqual(await js(`[...document.querySelectorAll('.prompt-tasks li')].map(el=>el.className)`), ['completed','in_progress','pending']);
+  if (process.env.DEVTONIC_TEST_IMAGES) {
+    const {data} = await send('Page.captureScreenshot', {format:'png'});
+    fs.writeFileSync(path.join(process.env.DEVTONIC_TEST_IMAGES, 'prompt-tasks.png'), Buffer.from(data,'base64'));
+  }
+  fs.writeFileSync(path.join(worker,'advance'),'1');
+  await until(`document.querySelector('.prompt-tasks [role=progressbar]')?.getAttribute('aria-valuenow')==='2'`, 'advance live plan');
+  assert.equal(await js(`document.querySelectorAll('.prompt-tasks li.completed').length`), 2);
+  assert.ok(await js(`getComputedStyle(document.querySelector('.prompt-tasks li:nth-child(2) svg')).animationName.includes('agent-complete') || matchMedia('(prefers-reduced-motion: reduce)').matches`));
+  await click(`${tab('plan')} .dock-tab-close-btn`);
+  await click('[data-panel=tasks]');
   await click('.agent-chat');
   await click('.queue-interrupt');
   await queueType('unsent draft');
@@ -465,6 +495,11 @@ setTimeout(()=>process.exit(1),30000).unref();
   await click('[data-panel=tasks]');
   await until(`document.querySelector('.agents-panel')?.innerText.includes('No agents running')`, 'finished runs leave Agents');
   assert.equal(await js(`!!document.querySelector('[data-panel=tasks] .agent-indicator')`),false);
+  await click('[data-panel=plan]');
+  await until(`document.querySelector('.prompt-tasks')?.innerText.includes('No active tasks')`, 'finished plan cleared');
+  assert.doesNotMatch(await taskText(), /Update input validation|Run regression tests|queue-test-resumed/);
+  await click(`${tab('plan')} .dock-tab-close-btn`);
+  await click('[data-panel=tasks]');
   await click('.agent-schedules');
   await until(`!!document.querySelector(${JSON.stringify(tab('schedules'))})`, 'schedules still available');
   await click(`${tab('schedules')} .dock-tab-close-btn`);

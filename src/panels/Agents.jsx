@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { ArrowUpRight, Bot, CalendarClock, Check, ChevronRight, CircleAlert, CircleDashed,
-  Clock3, LoaderCircle, MessageSquare, Pause } from 'lucide-react';
+  Clock3, ListChecks, LoaderCircle, MessageSquare, Pause } from 'lucide-react';
 import { agentMonitor } from '../agent-monitor.mjs';
 import { bus } from '../store.js';
 import { openWorker } from './Workers.jsx';
@@ -40,17 +40,18 @@ function Status({ value }) {
   </span>;
 }
 
-function Steps({ rows }) {
+function Steps({ rows, showStatus }) {
   return <ol className="agent-steps">{rows.map(({ status, text }, i) => {
     const Icon = { completed:Check, in_progress:LoaderCircle, error:CircleAlert, note:MessageSquare }[status] || CircleDashed;
     return <li key={i} className={status}>
       <Icon size={15} aria-label={status.replace('_', ' ')} />
       <span className="agent-excerpt" title={text}>{text}</span>
+      {showStatus && <span className="task-state">{status === 'in_progress' ? 'In progress' : status === 'completed' ? 'Completed' : 'Pending'}</span>}
     </li>;
   })}</ol>;
 }
 
-function Turn({ turn }) {
+function Turn({ turn, tasksOnly = false }) {
   const { plan, actions, steps, status } = turn;
   const working = status === 'Working' || status === 'Replying';
   const done = plan.filter(step => step.status === 'completed').length;
@@ -65,13 +66,18 @@ function Turn({ turn }) {
     </div>
     <h3 className="agent-excerpt" title={turn.text}>{turn.text}</h3>
     {plan.length ? <>
-      <div className="agent-metainfo">Plan <span>{done} of {plan.length} complete</span></div>
+      <div className="agent-metainfo">
+        {tasksOnly ? 'Current prompt' : <button className="agent-open-tasks" onClick={() => bus.emit('open-tab', { id:'plan' })}>
+          View tasks <ArrowUpRight size={13} aria-hidden />
+        </button>}
+        <span aria-live="polite">{done} of {plan.length} complete</span>
+      </div>
       <div className="agent-track" role="progressbar" aria-label="Plan steps completed"
         aria-valuenow={done} aria-valuemin={0} aria-valuemax={plan.length}>
         <div style={{ width:`${100 * done / plan.length}%` }} />
       </div>
-      <Steps rows={plan} />
-      {current.length > 0 && <div className="agent-current"><Steps rows={current} /></div>}
+      <Steps rows={plan} showStatus={tasksOnly} />
+      {!tasksOnly && current.length > 0 && <div className="agent-current"><Steps rows={current} /></div>}
     </> : <>
       {working && <div className="agent-track scanning" aria-hidden><div /></div>}
       {recent.length > 0 && <>
@@ -80,6 +86,28 @@ function Turn({ turn }) {
       </>}
     </>}
   </article>;
+}
+
+// The active prompt is the sole source. No project todos, queued prompts,
+// worker history or tool timeline entries are read into this panel.
+export function CurrentTasks() {
+  const { turn } = useAgents();
+  return <div className="panel-body agents-panel prompt-tasks">
+    <header><h2>Current tasks</h2>
+      <button onClick={() => bus.emit('open-tab', { id:'tasks' })}><Bot size={14} aria-hidden /> Agents</button>
+    </header>
+    <div className="agent-scroll">
+      {turn?.plan.length ? <div className="agent-card">
+        <Turn key={turn.id} turn={turn} tasksOnly />
+        <footer><button onClick={openChat}>Open chat <ArrowUpRight size={14} aria-hidden /></button></footer>
+      </div> : <div className="agent-empty">
+        <ListChecks size={26} aria-hidden />
+        <h3>{turn ? 'No checklist yet' : 'No active tasks'}</h3>
+        <p>{turn ? 'Steps appear here when the agent shares a plan for this prompt.' : 'Multi-step prompts appear here while the agent works.'}</p>
+        <button onClick={openChat}>Open chat <ArrowUpRight size={14} aria-hidden /></button>
+      </div>}
+    </div>
+  </div>;
 }
 
 function Queue({ items, paused }) {

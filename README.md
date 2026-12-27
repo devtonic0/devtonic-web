@@ -52,6 +52,8 @@ Start with **Hermes** and **Code** side by side. Click a sidebar item or press *
 
 ## Follow live work in Agents
 
+Choose **Tasks** under Agents, or **View tasks** on a running plan, to focus on just this prompt. For multi-step work or a worker chain, the agent is asked to create a fresh checklist and update it as it verifies each step. Pending steps pulse, active steps spin and completed steps get a check. The list clears at the end of the turn, including after Stop. Queued prompts and background workers stay in **Agents**. The project backlog stays in **Progress**. If no checklist is reported, Tasks stays empty rather than guessing from tool calls.
+
 Open **Agents** next to Hermes in the sidebar. The top card follows the current chat: the prompt, elapsed time, what Hermes is doing and which messages are waiting. A check marks a finished step, a spinning ring marks work in progress and a dotted ring marks a pending step. With a reported plan, the bar counts completed steps. Without one, the panel shows recent activity without guessing a percentage. Motion respects your system’s reduced-motion setting.
 
 - **Open chat** returns to the composer to stop the turn or manage queued prompts. A paused queue stays put until you resume it.

@@ -26,7 +26,7 @@ import Help from "./panels/Help.jsx";
 import Processes from "./panels/Processes.jsx";
 import Workers, { openWorker } from "./panels/Workers.jsx";
 import Servers from "./panels/Servers.jsx";
-import Agents from './panels/Agents.jsx';
+import Agents, { CurrentTasks } from './panels/Agents.jsx';
 import Schedules from './panels/Schedules.jsx';
 import { agentMonitor } from './agent-monitor.mjs';
 import Autosetup from "./panels/Autosetup.jsx";
@@ -48,6 +48,7 @@ const TABS = {
   usage: { label: "Usage", content: <Usage /> },
   // Keep the saved dock ID so existing split layouts reopen in place.
   tasks: { label: "Agents", content: <Agents /> },
+  plan: { label: "Tasks", content: <CurrentTasks /> },
   schedules: { label: "Schedules", content: <Schedules /> },
   workers: { label: "Workers", content: <Workers /> },
   procs: { label: "Processes", content: <Processes /> },
