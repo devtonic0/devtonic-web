@@ -284,6 +284,7 @@ export default function App() {
   }
 
   function trackPanels(layout, id, direction) {
+    if (direction === 'remove') bus.emit('tab-closed', id);
     const visible = [];
     function visit(node) {
       if (node.activeId) visible.push(node.activeId);

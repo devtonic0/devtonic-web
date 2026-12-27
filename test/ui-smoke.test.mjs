@@ -127,9 +127,10 @@ test("ui smoke: every panel renders without console errors", { skip, timeout: 12
         })()`);
         const reopenUsage = async () => {
           await click('.dock-tab:has([aria-controls$="-panel-usage"]) .dock-tab-close-btn');
-          await until(`!document.querySelector('.dt-usage')`, 'Usage unmounted');
+          await until(`!document.querySelector('.dt-usage')`, 'Usage closed');
           await click('[data-panel=usage]');
           await until(`document.querySelectorAll('.du-model').length === 2`, 'Usage reopened');
+          assert.equal(await js(`document.querySelector('.du-find').disabled`), false, 'closed lookup no longer owns the button');
         };
         await js(`(() => {
           const original = window.fetch;
