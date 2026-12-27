@@ -1,0 +1,16 @@
+.dt-progress .prog-wrap { min-height: 0; }
+.dt-progress .prog-label { font-size: 12px; margin-bottom: 10px; font-variant-numeric: tabular-nums; }
+.dt-progress .prog-bar-outer { height: 7px; }
+.dt-progress .task-controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; margin-bottom: 14px; font-size: 12px; }
+.dt-progress .task-controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.dt-progress .task-controls input { margin: 0; accent-color: var(--press, var(--accent)); }
+.dt-progress select { color: var(--text); background: var(--bg2); border: 1px solid var(--border2); padding: 5px 6px; border-radius: 7px; max-width: 100%; font-size: inherit; }
+.dt-progress .todo-text { min-width: 0; overflow-wrap: anywhere; }
+.dt-progress .todo-row.done { opacity: .8; }
+.dt-progress .todo-del { opacity: .65; width: 22px; min-height: 22px; padding: 0; }
+.dt-progress .todo-del:focus-visible, .dt-progress .todo-del:hover { opacity: 1; }
+.dt-progress .todo-add input { min-width: 0; }
+.dt-progress .todo-add button { flex: none; }
+.dt-progress .task-empty { font-size: 12px; line-height: 1.6; text-align: center; padding: 15px 8px; color: var(--dim); border: 1px dashed var(--border2); border-radius: 9px; }
+.dt-progress [role="alert"] { color: var(--red); font-size: 12px; margin-top: 8px; }
+.dt-progress :is(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

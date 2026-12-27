@@ -1,0 +1,73 @@
+/* Compact activity in chat; full unified patches live in their own dock tab. */
+.turn-feed, .diff-card, .git-review, .live-review {
+  --addition:#6bdaaa; --deletion:#ff919c;
+  --insert-bg:#26b77c1c; --remove-bg:#f353641b;
+}
+[data-theme=light] :is(.turn-feed,.diff-card,.git-review,.live-review) { --addition:#117146; --deletion:#b42640 }
+.turn-feed .activity-head, .diff-bar button, .git-review header button, .live-file {
+  min-width:0; display:flex; align-items:center; gap:6px; font:500 12px/1.5 Inter,sans-serif;
+  background:none; color:var(--dim); border:0; padding:7px 10px; white-space:nowrap;
+}
+.turn-feed .activity-head:hover, .diff-card button:hover, .git-review button:hover, .live-file:hover { color:var(--text); background:var(--hover) }
+.turn-feed svg, .diff-card svg, .git-review svg { flex:none }
+.turn-feed [aria-expanded=true] > svg, .diff-toggle[aria-expanded=true] > svg, .git-review details[open] summary > svg { transform:rotate(90deg) }
+.turn-feed .activity-body { padding:6px 10px; max-height:min(36vh,340px); overflow:auto; overscroll-behavior:contain }
+.feed-step { display:flex; align-items:baseline; gap:7px; min-width:0; padding:4px 0; font:12px/1.5 Inter,sans-serif; color:var(--dim) }
+.feed-step svg { width:14px; height:14px; transform:translateY(2px); color:var(--addition) }
+.feed-step .dot { flex:none; margin:0 3px }
+.feed-step > span { overflow-wrap:anywhere }
+.feed-step time { font:11px var(--mono); margin-left:auto }
+.feed-step.commentary { color:var(--text); font-size:13px; white-space:pre-wrap; margin:4px 0 }
+.feed-step.commentary svg { color:var(--accent) }
+.feed-step:is(.error,.interrupted), .feed-step:is(.error,.interrupted) svg { color:var(--deletion) }
+.live-review { border:1px solid var(--border); border-radius:7px; overflow:hidden; margin:5px 0 }
+.live-file { width:100%; color:var(--text); padding:6px 8px; background:var(--bg2) }
+.live-file > span:first-of-type, .feed-tail, .diff-toggle span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.feed-tail { font-weight:400; padding-left:6px }
+.diff-card { background:var(--bg2); border:1px solid var(--border); border-radius:9px; overflow:hidden; margin-top:10px }
+.diff-bar { display:flex; align-items:center; flex-wrap:wrap }
+.diff-bar .diff-toggle { flex:1 1 100px }
+.diff-bar .open-review, .git-review header button { color:var(--accent) }
+.diff-bar .open-review { margin-left:auto; flex:none }
+.diff-list { max-height:190px; overflow:auto; border-top:1px solid var(--border); padding:4px }
+.line-counts { margin-left:auto; flex:none; white-space:nowrap; font:11px var(--mono) }
+.line-counts b:first-child { color:var(--addition); font-weight:500 }
+.line-counts b:last-child { color:var(--deletion); font-weight:500 }
+.review-file, .review-all { display:flex; gap:7px; align-items:center; width:100%; text-align:left; min-width:0;
+  font:12px/1.55 var(--mono); padding:6px 9px; border:0; color:var(--text); background:none; border-radius:6px }
+.review-file > span:first-child, .review-content summary > span:first-of-type { overflow-wrap:anywhere; min-width:0 }
+.git-review.panel-body { container-type:inline-size; display:flex; flex-direction:column; height:100%; min-height:0; padding:0; overflow:hidden; background:var(--panel) }
+.git-review > header, .review-content summary { display:flex; align-items:center; gap:7px; padding:9px 12px; color:var(--text); background:var(--bg2); border-bottom:1px solid var(--border) }
+.git-review > header { justify-content:space-between; flex-wrap:wrap; font:12px Inter,sans-serif }
+.git-review > header strong { font-weight:600; overflow-wrap:anywhere }
+.git-review > header span { margin-left:10px; color:var(--dim); white-space:nowrap }
+.git-review header button { padding:3px; border-radius:6px }
+.review-columns { display:flex; flex:1; min-width:0; min-height:0 }
+.git-review aside { flex:0 0 clamp(170px,31%,310px); min-width:0; border-right:1px solid var(--border); padding:8px; overflow:auto }
+.git-review aside input { font-size:12px; background:var(--code-bg); border:1px solid var(--border); border-radius:6px;
+  color:var(--text); padding:7px 8px; margin:0 0 6px; width:100%; box-sizing:border-box }
+.git-review .review-all { font:500 12px Inter,sans-serif; padding:8px }
+.git-review button[aria-pressed=true] { background:var(--selected); color:var(--accent) }
+.review-content { overflow:auto; min-width:0; flex:1; padding:10px; overscroll-behavior:contain }
+.review-content details { border:1px solid var(--border); border-radius:7px; overflow:clip; margin-bottom:10px; background:var(--code-bg) }
+.review-content summary { position:sticky; top:0; z-index:1; font:500 12px/1.5 var(--mono); cursor:pointer; list-style:none; padding:7px 9px }
+.review-content summary::-webkit-details-marker { display:none }
+.review-content details:not([open]) summary { border-bottom:0 }
+.review-note { display:block; font:12px/1.55 Inter,sans-serif; color:var(--dim); padding:12px; white-space:pre-wrap; overflow-wrap:anywhere }
+.review-patch, .live-patch { background:var(--code-bg); color:var(--text); font:12px/1.65 var(--mono); margin:0; padding:4px 0; overflow:auto; tab-size:2; text-align:left }
+.live-patch { font-size:11px; max-height:180px }
+.worker-detail .live-review { flex:none }
+.git-review .patch-more { display:block; width:100%; text-align:left; padding:8px; border:0; color:var(--accent); background:var(--selected); font:inherit }
+.patch-line { display:flex; width:max-content; min-width:100%; padding-right:10px; box-sizing:border-box }
+.patch-line code { font:inherit; color:inherit; padding:0 8px; white-space:pre; background:transparent }
+.patch-line i { display:inline-block; color:var(--dim); width:4em; border-right:1px solid var(--border); font:inherit; font-size:.9em; padding:0 5px; text-align:right; user-select:none }
+.patch-line.added { background:var(--insert-bg); color:var(--addition) }
+.patch-line.removed { background:var(--remove-bg); color:var(--deletion) }
+.patch-line.range { background:var(--selected); color:var(--accent) }
+@container (max-width:620px) {
+  .review-columns { flex-direction:column }
+  .git-review aside { flex:0 1 auto; min-height:64px; max-height:30%; border:0; border-bottom:1px solid var(--border) }
+  .review-content { padding:6px }
+  .review-patch { font-size:11px }
+  .patch-line i { width:3.1em; padding:0 3px }
+}

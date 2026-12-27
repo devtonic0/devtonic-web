@@ -1,4 +1,4 @@
-// Tiny project store + event bus. mission.json lives in <project>/.hermes/.
+// Project store + event bus. The project contract is <project>/devtonic.config.json.
 import { createSettingsStore } from "./platform/settings-model.js";
 const fs = window.require("fs");
 const path = window.require("path");
@@ -98,51 +98,72 @@ export function setProjectSessions(root, list, activeSession) {
 // Falls back to a legacy un-scoped history slot keyed by session name alone.
 export function historyForProject(root, session) {
   const hist = loadSettings().chatHistory ?? {};
-  return hist[chatHistoryKey(root, session)] ?? hist[session] ?? null;
+  const list = hist[chatHistoryKey(root, session)] ?? hist[session];
+  return Array.isArray(list) ? list : null;
+}
+
+function savedDiff(diff) {
+  return diff.id ? { stat:diff.stat, id:diff.id } : { stat:diff.stat };
+}
+
+export function appendChatMessage({ root, session }, message, patch = {}) {
+  const chatHistory = loadSettings().chatHistory ?? {};
+  const key = chatHistoryKey(root, session);
+  const history = historyForProject(root, session) ?? [];
+  const saved = message.diff ? { ...message, diff: savedDiff(message.diff) } : message;
+  chatHistory[key] = [...history, saved];
+  saveSettings({ ...patch, chatHistory });
+  bus.emit('chat-message', { key, message });
+}
+
+// Git can be slow or unavailable. Attach its result to the specific reply,
+// never block the reply or append it to a later turn.
+export function attachChatDiff({ root, session }, id, diff) {
+  if (!diff?.stat?.trim()) return;
+  const chatHistory = loadSettings().chatHistory ?? {};
+  const key = chatHistoryKey(root, session);
+  const message = chatHistory[key]?.find(m => m.id === id);
+  if (!message) return;
+  message.diff = savedDiff(diff);
+  saveSettings({ chatHistory });
+  bus.emit('chat-diff', { key, id, diff });
 }
 
 // Compact context block injected into every chat turn so Hermes knows
-// the project state AND the mission.json contract it maintains.
-export async function chatContext() {
-  const m = await loadMissionAsync();
+// the project state and the config contract it maintains.
+export async function chatContext(root = projectRoot) {
+  const m = await loadMissionAsync(root);
   const todo = (m.todos ?? []).filter(t => !t.done).slice(0, 6).map(t => "- " + t.text).join("\n");
   const active = (m.phases ?? []).find(p => p.status === "active")?.name ?? "?";
 
-  // Integrations status — so Hermes knows what's already wired up and can
-  // use configured credentials WITHOUT asking the user for them.
-  const s = loadSettings();
-  const integrations = [];
-  integrations.push("None configured (devtonic-web ships without third-party integrations).");
-
   return `[MISSION CONTROL CONTEXT — not from the user]
-Target project: ${projectRoot}
+Target project: ${root}
 Active phase: ${active}
 Open tasks:
 ${todo || "- (none)"}
 
 Integrations:
-${integrations.map(l => "- " + l).join("\n")}
+- None configured (devtonic-web ships without third-party integrations).
 
-You are running inside Devtonic Mission Control. Devtonic is the CHAT UI you appear in; ${projectRoot} is the SEPARATE project you are working on for the user. Do NOT confuse them:
-  • When the user asks about "the project" / builds / tests / deploys / commits, they mean ${projectRoot}.
+You are running inside Devtonic Mission Control. Devtonic is the CHAT UI you appear in; ${root} is the SEPARATE project you are working on for the user. Do NOT confuse them:
+  • When the user asks about "the project" / builds / tests / deploys / commits, they mean ${root}.
   • Devtonic's own build system (npm run build, vite, electron-builder, dpkg) is NOT relevant unless the user is explicitly working on Devtonic itself (path: ~/hermes-mission-control).
   • Never run npm/vite/build commands from Devtonic against the target project. Use the target's own tooling.
   • Never claim "npm build passes" for a JSON/markdown/config change — those files aren't compiled.
 
-The file ${missionPath(projectRoot)} drives the Devtonic UI panels (JSON keys: notes(md), todos[{id,text,done}], phases[{id,name,status:done|active|pending}], architecture{layers[{name,items[{name,detail,color}]}]}, features[{name,desc,status:live|building|planned,stack[]}]).
+The file ${missionPath(root)} drives the Devtonic UI panels (JSON keys: notes(md), todos[{id,text,done}], phases[{id,name,status:done|active|pending}], architecture{layers[{name,items[{name,detail,color}]}]}, features[{name,desc,status:live|building|planned,stack[]}]).
 NOTE: this file used to live at <project>/.hermes/mission.json — that path is DEPRECATED. Read/write ${CONFIG_FILE} at the project root instead. If you find a legacy .hermes/mission.json without the new file, migrate its contents to ${CONFIG_FILE} at project root.
 READ FIRST: when asked to build/continue/review project work, read that file for the full feature/architecture/phase detail before acting.
 KEEP IT CURRENT: whenever you add/finish features, change stack, or complete tasks in this project, update that file with your file tools in the same turn — the UI live-reloads it. Create it if missing.
-RESPONSE STYLE — be terse. When you update mission.json, say "task list updated" or "phase X → done" and stop. Do NOT restate the JSON, do NOT explain what the UI will do, do NOT add a "verification passed" block or list of routes/checks. The user sees the diff panel and the mission panel already. One-line confirmation is enough.
+RESPONSE STYLE — be terse. When you update devtonic.config.json, say "task list updated" or "phase X → done" and stop. Do NOT restate the JSON, do NOT explain what the UI will do, do NOT add a "verification passed" block or list of routes/checks. The user sees the diff panel and the mission panel already. One-line confirmation is enough.
+
+PROGRESS — For multi-step changes, give a short public update before the first edit and when the next step changes. Describe the concrete action or result, not private reasoning. Do not narrate every tool call, paste commands or repeat the final answer.
 
 WHAT COUNTS AS A REPLY — the visible reply is what the user reads. It MUST be an actual answer to what they asked, in their voice, not a work log. Do NOT reply with a raw completion log (things like "▸ 0 steps · Verified. · pnpm run check: 0 errors, 0 warnings · vitest 72/72 passing · Blocker for full test: …"). That is diagnostic output, NOT a reply. The Devtonic UI already shows the tool activity + diff, so the user has that context — your job is to summarize what changed in one or two plain-English sentences answering their prompt, then (only if relevant) mention one concrete blocker in one line. Never lead with "Verified." or a checklist of passed steps.
 
-ENV VARS — Devtonic intercepts every missing-env-var error and automatically pops a secure paste modal for the user. NEVER instruct the user to "paste this into the Secrets tab", "add this to .env", "put your API key in ~/.hermes/.env", or otherwise ask them to edit env files. Do NOT print export commands, .env snippets, or "please set X" instructions. Just let the tool fail once — the modal handles it. If a key is truly missing after retry, say only "still missing X — try again" and stop.
+ENV VARS — If a credential is missing, output DEVTONIC_SECRET_REQUEST: NAME_ONE, NAME_TWO on its own line, with names only. Devtonic opens a local form for unset variables. NEVER instruct the user to "paste this into the Secrets tab", "add this to .env", "put your API key in ~/.hermes/.env", or otherwise ask them to edit env files. Do NOT print export commands, .env snippets, or "please set X" instructions. Stop after requesting the names. Only the user can save values and initiate a new turn.
 
-BACKGROUND WORKERS — CRITICAL. You are running as a \`hermes -z\` oneshot: your process EXITS the instant you send your reply, which KILLS any child you spawn. So NEVER use delegate_task, \`hermes &\`, nohup-in-a-tool-call, or any inline subprocess for long work like "run FIX-N" / "implement across repos" / builds that outlast the turn — it dies the moment you reply and lands NOTHING (this is the real cause of the recurring "worker died again" pattern, NOT memory pressure). Instead ALWAYS dispatch via the durable script, which fully detaches (setsid+nohup) so the worker outlives your turn and reports to BOTH Telegram and the Devtonic Workers panel on completion:
-  1. Write the full self-contained spec to a file (worker has NO conversation context): repo layout + absolute paths, authoritative spec location, baseline test counts, memory discipline (targeted \`forge test --match-*\` while iterating, full suite ONCE at end, one repo at a time), and explicit COMMIT+PUSH rules (prior workers left work uncommitted).
-  2. Dispatch ONE terminal call: \`~/.hermes/scripts/dispatch-fix.sh <ID> ${projectRoot} <spec-file>\` — it returns immediately with a pid; then you may end your turn.
-  3. Tell the user it'll report to the Workers panel + Telegram when done. Check a running worker with \`cat ~/.hermes/fix-workers/<ID>/state\` and cross-check real git state — NEVER trust a worker's self-report of "landed"; verify HEAD moved. Full playbook: skill durable-fix-workers.
+BACKGROUND WORKERS — If the local durable worker integration is installed and the user requests background work, use the local dispatch-fix.sh with an ID, the quoted project directory and a spec file. Do not claim a start without a receipt. Devtonic watches fix-workers/<ID>/report.json under the Hermes home. Never assume other notification channels are connected.
 [/CONTEXT]
 
 `;

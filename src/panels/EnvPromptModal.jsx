@@ -1,216 +1,120 @@
-import React, { useState, useEffect, useRef } from "react";
-import { saveEnvVars, hintFor, detectEnvTargets } from "../env-prompt.js";
-import { projectRoot } from "../store.js";
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { projectRoot, bus } from '../store.js';
+import { hintFor, validEnvKey, parseSecretPaste } from '../env-prompt.js';
+import { useSecretTarget, SecretTarget, OtherSources } from './SecretTarget.jsx';
 
-/**
- * Modal that prompts the user for missing env variables detected during a
- * Hermes turn. Values are written straight to a .env file (project by default,
- * or the global Hermes env if explicitly chosen) — they NEVER enter chat
- * messages, get logged, or get passed as arguments to the LLM.
- *
- * Props:
- *   names    string[]    var names to prompt for (already deduped/filtered)
- *   onClose  ()          user closed without saving all
- *   onSaved  ({ names, retry, file, scope })  user saved values — receives
- *              the list of NAMES only (no values), plus which file+scope
- *              they went to and whether the user asked to retry.
- */
-export default function EnvPromptModal({ names, onClose, onSaved }) {
-  // Allow adding ad-hoc keys the auto-detector didn't catch.
-  const [dynNames, setDynNames] = useState(names);
-  const [values, setValues] = useState(() =>
-    Object.fromEntries(names.map(n => [n, ""])));
-  const [reveal, setReveal] = useState(new Set());
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [newKey, setNewKey] = useState("");
-  const firstRef = useRef(null);
-
-  // Where to save. Default = first project target (existing project .env,
-  // else <root>/.env-to-create). User can flip to any detected file including
-  // global ~/.hermes/.env from the dropdown.
-  const [targets, setTargets] = useState([]);
-  const [targetIdx, setTargetIdx] = useState(0);
-  const target = targets[targetIdx];
-
+// A turn can ask for names, never a destination, shell command or default
+// value. Only a deliberate Save writes, and it never replays the turn.
+export default function EnvPromptModal({ names = [], root = projectRoot, onClose, onSaved }) {
+  const [origin] = useState(root);
+  const requested = [...new Set(names.filter(validEnvKey))];
+  const model = useSecretTarget(origin,requested);
+  const dialog = useRef(null);
   useEffect(() => {
-    let live = true;
-    detectEnvTargets(projectRoot).then(t => { if (live) setTargets(t); }, () => {});
-    return () => { live = false; };
-  }, []);
-
-  useEffect(() => { firstRef.current?.focus(); }, []);
-
-  // Support pasting a whole KEY=VALUE block into the first field — auto-splits
-  // into the matching inputs. Common paste-from-secrets-manager flow.
-  function onPaste(e, key) {
-    const text = e.clipboardData?.getData("text") ?? "";
-    if (!/\n|=/.test(text) || text.split(/\r?\n/).filter(Boolean).length < 2) return;
-    e.preventDefault();
-    const next = { ...values };
-    for (const line of text.split(/\r?\n/)) {
-      const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
-      if (!m) continue;
-      const k = m[1].toUpperCase();
-      const v = m[2].replace(/^["']|["']$/g, "");
-      if (k in next) next[k] = v;
-    }
-    if (Object.values(next).every(v => !v)) next[key] = text.trim();
-    setValues(next);
+    const previous = document.activeElement;
+    dialog.current?.focus();
+    const off = bus.on('project', () => onClose?.());
+    return () => { off(); previous?.focus(); };
+  },[]);
+  if (origin !== root || root !== projectRoot) return null;
+  function keydown(e) {
+    e.stopPropagation();
+    if (e.key === 'Escape' && !model.saving) onClose?.();
+    if (e.key !== 'Tab') return;
+    const inputs = dialog.current.querySelectorAll('button:enabled, input:enabled, select:enabled');
+    const first = inputs[0], last = inputs[inputs.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
   }
-
-  function toggleReveal(k) {
-    setReveal(r => {
-      const n = new Set(r);
-      n.has(k) ? n.delete(k) : n.add(k);
-      return n;
-    });
-  }
-
-  async function save(retry) {
-    const filled = Object.fromEntries(
-      Object.entries(values).filter(([, v]) => v && v.trim()));
-    if (!Object.keys(filled).length) {
-      setError("Enter at least one value, or Cancel.");
-      return;
-    }
-    if (!target) { setError("No target env file selected."); return; }
-    setSaving(true);
-    setError("");
-    try {
-      const { written, path: file } = await saveEnvVars(filled, target.file);
-      // NOTE: we deliberately pass names only — never the values.
-      onSaved?.({ names: written, retry: !!retry, file, scope: target.scope });
-    } catch (e) {
-      setError(`Couldn't write ${target.file}: ${e.message}`);
-      setSaving(false);
-    }
-  }
-
-  const filledCount = Object.values(values).filter(v => v && v.trim()).length;
-
-  return (
-    <div className="modal-back" onClick={e => { if (e.target === e.currentTarget) onClose?.(); }}>
-      <div className="modal env-modal" role="dialog" aria-label="Missing environment variables">
-        <div className="modal-title">
-          {dynNames.length === 0
-            ? "Add environment variables"
-            : `Missing environment ${dynNames.length === 1 ? "variable" : "variables"}`}
-        </div>
-        <div className="env-modal-sub">
-          {dynNames.length === 0
-            ? <>Add any keys your project needs. </>
-            : <>Hermes needs the following. </>}
-          Values are written to disk and <b>never sent to the LLM</b> or included in chat messages.
-        </div>
-
-        <div className="env-modal-target">
-          <label className="env-modal-target-label">Save to</label>
-          <select
-            className="session-select"
-            value={targetIdx}
-            onChange={e => setTargetIdx(+e.target.value)}
-          >
-            {targets.map((t, i) => (
-              <option key={t.file} value={i}>
-                {t.label}{t.exists ? "" : " · will create"}
-              </option>
-            ))}
-          </select>
-          <span className={`env-modal-scope ${target?.scope}`}>
-            {target?.scope === "global" ? "global" : "project"}
-          </span>
-        </div>
-        <div className="env-modal-target-path">{target?.file}</div>
-        {target?.scope === "global" && (
-          <div className="env-modal-warn">
-            ⚠ Global scope — these values will be visible to every Hermes turn on this machine,
-            not just this project. Prefer a project .env for app-specific keys.
-          </div>
-        )}
-
-        <div className="env-modal-rows">
-          {dynNames.map((k, i) => {
-            const shown = reveal.has(k);
-            const hint = hintFor(k);
-            return (
-              <div key={k} className="env-modal-row">
-                <label className="env-modal-key">
-                  {k}
-                  {hint && <span className="env-modal-hint">{hint}</span>}
-                </label>
-                <div className="env-modal-input-wrap">
-                  <input
-                    ref={i === 0 ? firstRef : null}
-                    type={shown ? "text" : "password"}
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={values[k] ?? ""}
-                    onChange={e => setValues(v => ({ ...v, [k]: e.target.value }))}
-                    onPaste={e => onPaste(e, k)}
-                    placeholder="paste value…"
-                  />
-                  <button
-                    type="button"
-                    className="tb-btn env-eye"
-                    onClick={() => toggleReveal(k)}
-                    title={shown ? "hide" : "reveal"}
-                  >{shown ? "hide" : "show"}</button>
-                </div>
-              </div>
-            );
-          })}
-          <div className="env-modal-add">
-            <input
-              value={newKey}
-              placeholder="add another KEY…"
-              onChange={e => setNewKey(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ""))}
-              onKeyDown={e => {
-                if (e.key === "Enter" && newKey.trim()) {
-                  const k = newKey.trim();
-                  if (!dynNames.includes(k)) {
-                    setDynNames([...dynNames, k]);
-                    setValues(v => ({ ...v, [k]: "" }));
-                  }
-                  setNewKey("");
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="tb-btn"
-              disabled={!newKey.trim() || dynNames.includes(newKey.trim())}
-              onClick={() => {
-                const k = newKey.trim();
-                setDynNames([...dynNames, k]);
-                setValues(v => ({ ...v, [k]: "" }));
-                setNewKey("");
-              }}
-            >+ add</button>
-          </div>
-        </div>
-
-        {error && <div className="env-modal-error">{error}</div>}
-
-        <div className="env-modal-actions">
-          <button className="tb-btn" onClick={onClose} disabled={saving}>Cancel</button>
-          <button
-            className="tb-btn"
-            onClick={() => save(false)}
-            disabled={saving || !filledCount}
-          >Save</button>
-          <button
-            className="send-btn"
-            onClick={() => save(true)}
-            disabled={saving || !filledCount}
-            title="Save these values and re-send your last message"
-          >{saving ? "saving…" : "Save & retry"}</button>
-        </div>
-
-        <div className="modal-hint">
-          Tip: paste a multi-line <code>KEY=VALUE</code> block into any field to auto-fill matching keys.
-        </div>
-      </div>
+  return createPortal(<div className="modal-back secret-overlay" onKeyDown={keydown}>
+    <div ref={dialog} tabIndex={-1} className="modal env-modal" role="dialog" aria-modal="true" aria-labelledby="secret-dialog-title">
+      <div id="secret-dialog-title" className="modal-title">{requested.length ? 'Requested secrets' : 'Add secrets'}</div>
+      <div className="env-modal-sub">{requested.length ? 'Check that you trust this request. ' : ''}
+        Values are saved in the selected file, not sent in chat. Saving won’t rerun a task.</div>
+      <SecretTarget model={model} />
+      {!model.snapshot && requested.length > 0 && <div className="secret-requested">Requested: {requested.join(', ')}</div>}
+      <PromptFields key={JSON.stringify([model.snapshot?.file,requested])} {...{model,requested,onClose,onSaved}} />
     </div>
-  );
+  </div>, document.body);
+}
+
+function PromptFields({model,requested,onClose,onSaved}) {
+  const {snapshot,saving,write,setError} = model;
+  const [names,setNames] = useState(requested);
+  const [newKey,setNewKey] = useState('');
+  const [values,setValues] = useState({});
+  const [reveal,setReveal] = useState(null);
+  const [confirmed,setConfirmed] = useState(false);
+  const filled = names.filter(key => Object.hasOwn(values,key) && values[key].trim());
+  const replaces = filled.filter(key => snapshot?.rows.findLast(row => row.key === key)?.value.trim());
+  const canAdd = validEnvKey(newKey) && !names.includes(newKey);
+  function add() {
+    if (!canAdd || saving) return;
+    setNames([...names,newKey]); setNewKey('');
+  }
+  function update(next) {
+    setConfirmed(false);
+    setValues(old => ({...old,...next}));
+    setError('');
+  }
+  function paste(e) {
+    const text = e.clipboardData.getData('text');
+    try {
+      const matches = parseSecretPaste(text,names);
+      if (matches == null) return;
+      e.preventDefault();
+      if (Object.keys(matches).length) update(matches);
+      else setError('No matching names. Paste a single value or matching assignments.');
+    } catch {
+      e.preventDefault();
+      setError('Check the pasted assignments. Use one line per name.');
+    }
+  }
+  const disabled = !snapshot || saving || !filled.length || (replaces.length > 0 && !confirmed);
+  async function save() {
+    if (disabled) return;
+    const result = await write(Object.fromEntries(filled.map(key => [key,values[key]])));
+    if (!result) return;
+    setValues({}); setReveal(null);
+    onSaved?.(result);
+  }
+  return <>
+    {snapshot && <div className="env-modal-rows">
+      {names.map((name,i) => {
+        const rows = snapshot.rows.filter(row => row.key === name);
+        const last = rows.at(-1);
+        return <div className="env-modal-row" key={name}>
+          <label htmlFor={`secret-field-${i}`} className="env-modal-key">{name}
+            <span className="env-modal-hint">{last ? `${last.value.trim() ? 'Set' : 'Empty'} · line ${last.line+1}${rows.length > 1 ? ' (last assignment)' : ''}` : hintFor(name)}</span>
+          </label>
+          <OtherSources model={model} name={name} />
+          <div className="env-modal-input-wrap">
+            <input id={`secret-field-${i}`} autoFocus={i === 0} type={name === reveal ? 'text' : 'password'} autoComplete="off"
+              spellCheck={false} disabled={saving} value={Object.hasOwn(values,name) ? values[name] : ''}
+              placeholder={last?.value.trim() ? 'Leave blank to keep' : 'Paste value'}
+              onChange={e => update({[name]:e.target.value})} onPaste={paste} />
+            <button className="tb-btn env-eye" disabled={saving} onClick={() => setReveal(name === reveal ? null : name)}>
+              {name === reveal ? 'Hide' : 'Show'}
+            </button>
+          </div>
+        </div>;
+      })}
+      <div className="env-modal-add">
+        <input autoFocus={!names.length} aria-label="New variable name" placeholder="Variable name" disabled={saving} spellCheck={false}
+          value={newKey} onChange={e => setNewKey(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') add(); }} />
+        <button className="tb-btn" onClick={add} disabled={!canAdd || saving}>Add field</button>
+      </div>
+    </div>}
+    {replaces.length > 0 && <label className="secret-confirm">
+      <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} disabled={saving} />
+      Replace existing values for {replaces.join(', ')} in this file
+    </label>}
+    <div className="env-modal-actions">
+      <button className="tb-btn" aria-label="Manage secrets" disabled={saving} onClick={() => { onClose?.(); bus.emit('open-tab',{id:'secrets'}); }}>Manage secrets</button>
+      <button className="tb-btn" onClick={onClose} disabled={saving}>Cancel</button>
+      <button className="send-btn" onClick={save} disabled={disabled}>{saving ? 'Saving…' : 'Save'}</button>
+    </div>
+    <div className="modal-hint">Paste matching NAME=VALUE lines to fill multiple fields. Switching files clears entered values.</div>
+  </>;
 }

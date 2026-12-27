@@ -1,190 +1,142 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { projectRoot, bus, loadMissionAsync } from "../store.js";
-import { copyText, reloadApp } from "../platform/web.js";
-import { detectSections, readVars, writeVar, deleteVar, mask } from "./secrets-model.js";
-
-// Secrets: env files grouped into sections (frontend/backend/etc).
-// Auto-scans the project recursively for any .env* file (bounded — ignores
-// node_modules etc). Values masked by default; click to reveal, copy, edit, delete.
-// All file IO is async (fs.promises) — see secrets-model.js.
-const fs = window.require("fs");
-const path = window.require("path");
-const os = window.require("os");
-const fsp = () => fs.promises;
-
-async function scan(root) {
-  const mission = await loadMissionAsync(root);
-  return detectSections(fsp(), path, root, { mission, homedir: os.homedir() });
-}
+import React, { useEffect, useState } from 'react';
+import { bus, projectRoot } from '../store.js';
+import { mask, validEnvKey, parseSecretPaste } from '../env-prompt.js';
+import { SecretTarget, useSecretTarget, OtherSources } from './SecretTarget.jsx';
+import { copyText } from '../platform/web.js';
 
 export default function Secrets() {
-  const [sections, setSections] = useState([]);
-  const [scanned, setScanned] = useState(false);
-  const [active, setActive] = useState(0);
-  const [vars, setVars] = useState([]);
-  const [revealed, setRevealed] = useState(new Set());
-  const [copied, setCopied] = useState("");
-  const [newKey, setNewKey] = useState("");
-  const [newVal, setNewVal] = useState("");
-  const [edit, setEdit] = useState(null); // { key, value }
-  const [dirty, setDirty] = useState(false); // any write since panel opened → offer restart
-  const seq = useRef(0);
+  const [root,setRoot] = useState(projectRoot);
+  useEffect(() => bus.on('project',setRoot),[]);
+  return <Manager key={root} root={root} />;
+}
 
-  // Rescan sections; `pick(secs)` chooses the active index. Out-of-order
-  // results (fast project switches) are dropped.
-  const rescanWith = useCallback(async (root, pick) => {
-    const my = ++seq.current;
-    const secs = await scan(root).catch(() => []);
-    if (my !== seq.current) return;
-    setSections(secs);
-    setScanned(true);
-    setActive(pick(secs));
-  }, []);
-
-  const load = useCallback(async (s = sections[active]) => {
-    setRevealed(new Set());
-    setEdit(null);
-    if (!s) { setVars([]); return; }
-    try { setVars(await readVars(fsp(), s.file)); }
-    catch { setVars([]); }
-  }, [sections, active]);
-
-  useEffect(() => { rescanWith(projectRoot, () => 0); }, [rescanWith]);
-
-  useEffect(() => bus.on("project", root => {
-    setDirty(false);
-    rescanWith(root, () => 0);
-  }), [rescanWith]);
-
-  // Rescan when Chat writes new env vars (e.g. modal just created <root>/.env).
-  useEffect(() => bus.on("env-updated", ({ file }) => {
-    rescanWith(projectRoot, secs => Math.max(0, secs.findIndex(s => s.file === file)));
-  }), [rescanWith]);
-
-  useEffect(() => { load(); }, [load]);
-
-  function copy(v, key) {
-    copyText(v);
-    setCopied(key);
-    setTimeout(() => setCopied(""), 1200);
+function Manager({root}) {
+  const model = useSecretTarget(root,[]);
+  const {files,snapshot,select,saving,loading,rescan} = model;
+  const [search,setSearch] = useState('');
+  const [notice,setNotice] = useState('');
+  const query = search.trim().toLowerCase();
+  const matches = files.filter(f => !f.error && (f.label.toLowerCase().includes(query) ||
+    f.keys.some(k => k.key.toLowerCase().includes(query))));
+  useEffect(() => bus.on('env-updated', ({file}) => {
+    if (root !== projectRoot) return;
+    // Never redirect an in-progress edit to a different file, even if the
+    // chat prompt just saved one. The snapshot check protects stale drafts.
+    setNotice(`Saved from chat: ${file}. Rescan for changes.`);
+  }),[root]);
+  function saved({scope,file}) {
+    setNotice(`Updated ${file}. Restart affected processes to pick up changes.`);
+    if (scope === 'global') bus.emit('config-dirty',{reason:'Global secrets changed'});
+    rescan();
   }
-
-  // After a write: mark the file as existing and reload its vars.
-  async function afterWrite(s, reason) {
-    setDirty(true);
-    bus.emit("config-dirty", { reason });
-    if (!s.exists) setSections(secs => secs.map(x => (x.file === s.file ? { ...x, exists: true } : x)));
-    await load({ ...s, exists: true });
-  }
-
-  async function saveEdit() {
-    const s = sections[active];
-    if (!s || !edit) return;
-    const { key, value } = edit;
-    await writeVar(fsp(), path, s.file, key, value);
-    await afterWrite(s, `secret ${key} updated in ${path.basename(s.file)}`);
-  }
-
-  async function addVar() {
-    const s = sections[active];
-    const key = newKey.trim();
-    if (!s || !key) return;
-    await writeVar(fsp(), path, s.file, key, newVal);
-    setNewKey(""); setNewVal("");
-    await afterWrite(s, `new secret ${key} added`);
-  }
-
-  async function delVar(key) {
-    const s = sections[active];
-    if (!s) return;
-    if (!confirm(`Delete ${key} from ${path.basename(s.file)}?`)) return;
-    await deleteVar(fsp(), s.file, key);
-    await afterWrite(s, `secret ${key} removed`);
-  }
-
-  function rescan() {
-    rescanWith(projectRoot, secs => Math.max(0, Math.min(active, secs.length - 1)));
-  }
-
-  const s = sections[active];
-
-  return (
-    <div className="panel-body">
-      <div className="secrets-tabs">
-        {sections.map((sec, i) => (
-          <button key={sec.file} className={`tb-btn ${i === active ? "active" : ""}`} onClick={() => setActive(i)}>
-            {sec.name}
-          </button>
-        ))}
-        <button className="tb-btn" style={{ marginLeft: "auto" }} onClick={rescan} title="Rescan project for .env files">↻ scan</button>
-      </div>
-      {dirty && (
-        <div className="cfg-hint" style={{
-          margin: "8px 12px", padding: "8px 10px", background: "rgba(125,211,252,0.08)",
-          border: "1px solid var(--accent)", borderRadius: 6,
-          display: "flex", alignItems: "center", gap: 8,
-        }}>
-          <span style={{ flex: 1 }}>Secrets changed. Reload Devtonic so new values are picked up everywhere.</span>
-          <button className="send-btn" onClick={reloadApp}>↻ reload</button>
-          <button className="tb-btn" onClick={() => setDirty(false)}>dismiss</button>
-        </div>
-      )}
-      <div className="secrets-scroll">
-        {!scanned && <div className="empty-hint">scanning…</div>}
-        {scanned && !s && <div className="empty-hint">No env files found — create .env / .env.local in the project, or define `secrets` in devtonic.config.json.</div>}
-        {s && (
-          <>
-            <div className="secrets-path">
-              {s.file}
-              {!s.exists && <span className="secrets-new"> · will be created on first add</span>}
-            </div>
-            {vars.length === 0 && (
-              <div className="cfg-hint" style={{ marginBottom: 10 }}>
-                No keys here yet — add one below, or ask Hermes to do something that needs a key (it'll pop the paste modal).
-              </div>
-            )}
-            {vars.map(v => (
-              <div key={v.key} className="secret-row">
-                <span className="secret-key">{v.key}</span>
-                {edit?.key === v.key ? (
-                  <>
-                    <input
-                      autoFocus
-                      className="secret-val"
-                      style={{ background: "var(--bg2)", border: "1px solid var(--accent)", color: "var(--text)", padding: "3px 8px", fontFamily: "var(--mono)", fontSize: 12 }}
-                      value={edit.value}
-                      onChange={e => setEdit({ ...edit, value: e.target.value })}
-                      onKeyDown={e => {
-                        if (e.key === "Enter") saveEdit();
-                        if (e.key === "Escape") setEdit(null);
-                      }}
-                    />
-                    <button className="send-btn" onClick={saveEdit}>save</button>
-                    <button className="tb-btn" onClick={() => setEdit(null)}>cancel</button>
-                  </>
-                ) : (
-                  <>
-                    <button className="secret-val" title="click to reveal/hide" onClick={() =>
-                      setRevealed(r => { const n = new Set(r); n.has(v.key) ? n.delete(v.key) : n.add(v.key); return n; })
-                    }>
-                      {revealed.has(v.key) ? v.value || "(empty)" : mask(v.value)}
-                    </button>
-                    <button className="tb-btn" onClick={() => setEdit({ key: v.key, value: v.value })}>edit</button>
-                    <button className="tb-btn" onClick={() => copy(v.value, v.key)}>{copied === v.key ? "✓" : "copy"}</button>
-                    <button className="tb-btn" style={{ color: "var(--red)" }} onClick={() => delVar(v.key)}>✕</button>
-                  </>
-                )}
-              </div>
-            ))}
-            <div className="cfg-row" style={{ marginTop: 10 }}>
-              <input value={newKey} onChange={e => setNewKey(e.target.value)} placeholder="NEW_KEY" style={{ maxWidth: 200, fontFamily: "var(--mono)" }} />
-              <input value={newVal} onChange={e => setNewVal(e.target.value)} placeholder="value" />
-              <button className="send-btn" onClick={addVar} disabled={!newKey.trim()}>add</button>
-            </div>
-            <div className="cfg-hint" style={{ marginTop: 8 }}>Values stay on disk in the env file — nothing leaves this machine. Reveal/edit/copy/delete per key.</div>
-          </>
-        )}
-      </div>
+  return <div className="panel-body secret-manager">
+    <div className="secrets-scroll">
+      <div className="secret-heading"><strong>Secrets</strong><span>{files.filter(f => f.exists).length} files</span></div>
+      <input type="search" className="secret-find" placeholder="Find a name or file across scopes" aria-label="Find a variable name or file"
+        spellCheck={false} value={search} onChange={e => setSearch(e.target.value)} disabled={saving || loading} />
+      {query && <div className="secret-results">
+        {!matches.length && <div className="cfg-hint">No matching names or files.</div>}
+        {matches.map(f => <button key={f.file} className="secret-match" disabled={saving || loading}
+          onClick={() => { setSearch(''); select(f.file); }}>
+          <strong>{f.label}</strong>
+          <span>{[...new Set(f.keys.filter(k => k.key.toLowerCase().includes(query)).map(k => k.key))].join(', ') || (f.exists ? 'Open' : 'Create')}</span>
+        </button>)}
+      </div>}
+      <SecretTarget model={model} />
+      {notice && <div className="secret-notice" role="status">{notice}
+        <button className="tb-btn" onClick={() => setNotice('')}>Dismiss</button>
+      </div>}
+      {snapshot && <Assignments key={snapshot.file} model={model} saved={saved} />}
+      <div className="cfg-hint secret-help">Values are masked by default. Keep dotenv files out of version control. Template files, shell scripts and links are excluded.</div>
     </div>
-  );
+  </div>;
+}
+
+function Assignments({model,saved}) {
+  const {snapshot:{rows,file},write,saving,setError} = model;
+  const [newKey,setKey] = useState('');
+  const [newValue,setValue] = useState('');
+  const [edit,setEdit] = useState(null);
+  const [shown,setShown] = useState(null);
+  const [copied,setCopied] = useState(null);
+  const duplicate = rows.some(row => row.key === newKey);
+  const canAdd = validEnvKey(newKey) && !duplicate && newValue.trim() && !edit && !saving;
+  useEffect(() => {
+    const hide = () => setShown(null);
+    window.addEventListener('blur',hide);
+    return () => window.removeEventListener('blur',hide);
+  },[]);
+  async function save(pairs,opts) {
+    const result = await write(pairs,opts);
+    if (result) saved(result);
+  }
+  function paste(e,key,change) {
+    try {
+      const parsed = parseSecretPaste(e.clipboardData.getData('text'),[key]);
+      if (!parsed) return;
+      e.preventDefault();
+      if (Object.hasOwn(parsed,key)) change(parsed[key]);
+      else setError('Paste a value or an assignment matching the selected name.');
+    } catch {
+      e.preventDefault(); setError('Use one single-line value.');
+    }
+  }
+  async function copy(row) {
+    if (await copyText(row.value)) {
+      setCopied(row.line);
+      setTimeout(() => setCopied(null),1500);
+    } else setError('Clipboard unavailable.');
+  }
+  function begin(row,remove) {
+    setShown(null);
+    setEdit({line:row.line,remove,value:''});
+  }
+  return <>
+    <div className="secret-heading"><strong>Variables</strong><span>{rows.length} assignments</span></div>
+    {!rows.length && <p className="cfg-hint">No assignments here. Add one below or choose another file.</p>}
+    {rows.map(({key,value,line},i) => {
+      const active = edit?.line === line;
+      const same = rows.filter(row => row.key === key);
+      const shadowed = same.at(-1).line !== line;
+      const update = value => setEdit({...edit,value});
+      const submit = () => save({[key]:edit.value},{line,remove:edit.remove ? key : undefined});
+      return <div className="secret-item" key={line}>
+        <div className="secret-row">
+          <span className="secret-key">{key}<small>Line {line+1}{same.length > 1 && (shadowed ? ` · shadowed by line ${same.at(-1).line+1}` : ' · last assignment')}</small></span>
+          {active ? <>
+            {edit.remove ? <span className="secret-delete">Remove line {line+1} from {file}?</span>
+              : <input autoFocus type="password" className="secret-val" autoComplete="off" spellCheck={false}
+                  aria-label={`Replacement for ${key}`} placeholder="New value" disabled={saving} value={edit.value}
+                  onChange={e => update(e.target.value)} onPaste={e => paste(e,key,update)} onKeyDown={e => {
+                    if (e.key === 'Escape') setEdit(null);
+                    if (e.key === 'Enter' && edit.value.trim() && !saving) submit();
+                  }} />}
+            <button className="send-btn" onClick={submit} disabled={saving || (!edit.remove && !edit.value.trim())}>{edit.remove ? 'Remove' : 'Save'}</button>
+            <button className="tb-btn" disabled={saving} onClick={() => setEdit(null)}>Cancel</button>
+          </> : <>
+            <button className="secret-val" aria-label={shown === line ? 'Hide value' : 'Reveal value'}
+              onClick={() => setShown(shown === line ? null : line)} disabled={!!edit || !value || saving}>
+              {!value ? '(empty)' : shown === line ? value : mask(value)}
+            </button>
+            <div className="secret-actions">
+              <button className="tb-btn secret-edit" disabled={saving || !!edit} onClick={() => begin(rows[i],false)}>Edit</button>
+              <button className="tb-btn" disabled={saving || !!edit || !value} onClick={() => copy(rows[i])}>{copied === line ? 'Copied' : 'Copy'}</button>
+              <button className="tb-btn" disabled={saving || !!edit} onClick={() => begin(rows[i],true)}>Delete</button>
+            </div>
+          </>}
+        </div>
+        <OtherSources model={model} name={key} />
+      </div>;
+    })}
+    <div className="secret-heading"><strong>Add a variable</strong></div>
+    <div className="cfg-row secret-new">
+      <input value={newKey} onChange={e => setKey(e.target.value)} aria-label="New variable name" spellCheck={false} disabled={!!edit || saving} placeholder="Variable name" />
+      <input type="password" autoComplete="off" aria-label="New secret value" spellCheck={false} disabled={!!edit || saving}
+        value={newValue} placeholder="Value" onPaste={e => paste(e,newKey,setValue)} onChange={e => setValue(e.target.value)} />
+      <button className="send-btn" onClick={() => save({[newKey]:newValue})} disabled={!canAdd}>Add</button>
+    </div>
+    {duplicate && <div className="cfg-hint">Already in this file. Choose Edit on the intended line.</div>}
+    {newKey && !validEnvKey(newKey) && <div className="cfg-hint">Use letters, digits and underscores. Do not start with a digit.</div>}
+    {newKey && <OtherSources model={model} name={newKey} />}
+  </>;
 }

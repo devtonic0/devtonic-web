@@ -14,6 +14,12 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "devtonic-envprompt-"));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const BRIDGE = {
+  statSync: p => { const s = fs.statSync(p); return { size:s.size, mtimeMs:s.mtimeMs, isDir:s.isDirectory(), isFile:s.isFile() }; },
+  renameSync: (a, b) => fs.renameSync(a, b),
+  unlinkSync: p => fs.unlinkSync(p),
+  readdirSync: (p, o) => o?.withFileTypes
+    ? fs.readdirSync(p, { withFileTypes: true }).map(d => ({ name: d.name, isDir: d.isDirectory(), isFile: d.isFile() }))
+    : fs.readdirSync(p),
   readFileSync: (p, enc) => fs.readFileSync(p, enc),
   writeFileSync: (p, d, o) => fs.writeFileSync(p, d, o),
   mkdirSync: (p, o) => fs.mkdirSync(p, o),
@@ -54,11 +60,11 @@ for (const [name, fsp] of Object.entries(backends)) {
 
   test(`[${name}] filterUnset ignores set values and treats empty as unset`, async () => {
     const dir = mkdir(`${name}-filter`);
-    const a = path.join(dir, "a.env"), b = path.join(dir, "b.env");
+    const a = path.join(dir, ".env.local"), b = path.join(dir, ".env");
     fs.writeFileSync(a, "SET_A=1\nEMPTY=\n");
     fs.writeFileSync(b, "export SET_B='v'\n");
-    const missing = path.join(dir, "nope.env");
-    assert.deepEqual(await M.filterUnset(["SET_A", "SET_B", "EMPTY", "NEW"], [a, b, missing], { fsp }), ["EMPTY", "NEW"]);
+    const missing = path.join(dir, ".env.test");
+    assert.deepEqual(await M.filterUnset(["SET_A", "SET_B", "EMPTY", "NEW"], [a, b, missing], { fsp, root:dir, home:tmp }), ["EMPTY", "NEW"]);
   });
 
   test(`[${name}] saveEnvVars creates, upserts and restricts permissions`, async () => {
@@ -67,7 +73,7 @@ for (const [name, fsp] of Object.entries(backends)) {
     const file = path.join(home, ".hermes", ".env");
     assert.equal(r1.path, file);
     assert.deepEqual(r1.written, ["FOO"]);
-    await M.saveEnvVars({ FOO: "baz", SPACE: "a b" }, file, { fsp });
+    await M.saveEnvVars({ FOO: "baz", SPACE: "a b" }, file, { fsp, home });
     const parsed = M.parseEnvText(fs.readFileSync(file, "utf8"));
     assert.equal(parsed.FOO, "baz");
     assert.equal(parsed.SPACE, "a b");

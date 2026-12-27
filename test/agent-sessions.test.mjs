@@ -27,6 +27,9 @@ test("transcriptMessages keeps user/assistant text turns only", () => {
   assert.equal(messageText(null), "");
   const rows = [
     { role: "system", content: "sys" },
+    { role: "assistant", private: true, content: "private" },
+    { role: "assistant", channel: "analysis", content: "internal" },
+    { role: "assistant", content: [{type:"thinking",text:"hidden"},{type:"text",hidden:true,text:"hidden"}] },
     { role: "user", content: "hello", timestamp: 1 },
     { role: "assistant", content: "", tool_calls: [{ id: "t" }] },
     { role: "tool", content: "result", tool_call_id: "t" },

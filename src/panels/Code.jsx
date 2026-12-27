@@ -1,3 +1,4 @@
+import { FileCode2, PanelLeft, Search, Sparkles, Terminal } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodeEditor from "./CodeEditor.jsx";
 import { ghostComplete, fixProblem } from "../llm.js";
@@ -31,6 +32,7 @@ export default function Code() {
   const [sel, setSel] = useState(null);
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");   // last on-disk version — dirty check
+  const searchInput = useRef(null);
   const [treeOpen, setTreeOpen] = useState(true);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState(null);
@@ -330,7 +332,7 @@ export default function Code() {
     <div className="panel-body">
       <div className="code-path">
         <button className="tree-toggle" title={treeOpen ? "Collapse tree" : "Expand tree"} onClick={() => setTreeOpen(o => !o)}>
-          {treeOpen ? "⇤" : "⇥"}
+          <PanelLeft size={14} />
         </button>
         <span className="code-path-text">{sel ?? root}{dirty && <span className="dirty-dot" title="unsaved changes">●</span>}</span>
         {sel && (
@@ -355,10 +357,11 @@ export default function Code() {
                 className={`tree-mode ${aiMode ? "ai" : ""}`}
                 title={aiMode ? "AI search (ask in plain English)" : "Text search (ripgrep)"}
                 onClick={() => { setAiMode(m => !m); setHits(null); }}
-              >{aiMode ? "✨" : "⌕"}</button>
+              >{aiMode ? <Sparkles size={14} /> : <Search size={14} />}</button>
               <input
+                ref={searchInput}
                 value={query}
-                placeholder={aiMode ? "ask: where is the css for the sign-in button?" : "search code…"}
+                placeholder={aiMode ? "Ask about code…" : "Search code…"}
                 onChange={e => (aiMode ? setQuery(e.target.value) : search(e.target.value))}
                 onKeyDown={e => aiMode && e.key === "Enter" && aiSearch()}
                 spellCheck={false}
@@ -394,7 +397,15 @@ export default function Code() {
           {sel
             ? <CodeEditor path={sel} value={content} onChange={setContent}
                           diagnostics={cmDiagnostics} scrollLine={goLine} />
-            : <div className="empty-hint">Select a file, search, or click a node in the 3D map.</div>}
+            : <div className="editor-start">
+                <FileCode2 size={30} strokeWidth={1.4} />
+                <h2>Open a file</h2>
+                <p>Select a file in the project tree to start editing.</p>
+                <button className="tb-btn" onClick={() => {
+                  setTreeOpen(true); requestAnimationFrame(() => searchInput.current?.focus());
+                }}><Search size={14} />Search code</button>
+                <button className="tb-btn" onClick={() => bus.emit('open-tab', { id: 'terminal' })}><Terminal size={14} />Terminal</button>
+              </div>}
         </div>
       </div>
       <div className="prob-bar">

@@ -1,3 +1,5 @@
+import { publicEvent } from '../turn-activity.mjs';
+
 // DOM-free model for a structured agent chat turn streamed over SSE from the
 // bridge's /api/agent/chat (a passthrough of the agent's
 // POST /api/sessions/{id}/chat/stream). Covered by test/agent-stream.test.mjs.
@@ -57,7 +59,9 @@ const short = (s, n = 90) => {
  * Fold one SSE event into the turn state (returns a new object). Unknown
  * events are ignored so newer agents can add event types safely.
  */
-export function reduceTurn(state, { event, data }) {
+export function reduceTurn(state, frame) {
+  if (!publicEvent(frame)) return state;
+  const { event, data } = frame;
   const d = data && typeof data === "object" ? data : {};
   const s = { ...state };
   if (d.run_id && !s.runId) s.runId = d.run_id;
@@ -71,15 +75,6 @@ export function reduceTurn(state, { event, data }) {
       break;
     case "assistant.commentary":
       if (d.text) s.transcript = [...s.transcript, String(d.text)];
-      break;
-    case "tool.progress":
-      // Reasoning deltas arrive as tool.progress with tool_name "_thinking".
-      if (d.delta) {
-        const t = [...s.transcript];
-        if (d.tool_name === "_thinking" && t.length && t[t.length - 1].startsWith("💭 ")) t[t.length - 1] += d.delta;
-        else t.push(d.tool_name === "_thinking" ? `💭 ${d.delta}` : `${d.tool_name}: ${d.delta}`);
-        s.transcript = t;
-      }
       break;
     case "tool.started":
       s.entries = [...s.entries, { icon: "⋯", text: `${d.tool_name || "tool"}${d.preview ? ` · ${short(d.preview)}` : ""}`, kind: "tool", live: true, tool: d.tool_name }];
@@ -99,7 +94,7 @@ export function reduceTurn(state, { event, data }) {
       s.approval = { command: d.command || "", description: d.description || "",
         choices: Array.isArray(d.choices) && d.choices.length ? d.choices : ["once", "deny"],
         requestId: d.request_id || null, runId: d.run_id || s.runId };
-      s.entries = [...s.entries, { icon: "⚠", text: `approval needed${d.command ? ` · ${short(d.command)}` : ""}`, kind: "error" }];
+      s.entries = [...s.entries, { icon: "⚠", text: "approval needed", kind: "error" }];
       break;
     case "approval.responded":
       s.approval = null;
@@ -142,7 +137,7 @@ export function transportLabel(status) {
   const why = { disabled: "DEVTONIC_AGENT_API is off", unreachable: `agent API not reachable at ${status.url}`,
     "no-key": "agent API running but API_SERVER_KEY is not set", unauthorized: "agent API rejected the key",
     unsupported: "agent API has no session chat streaming" }[status.reason] || status.reason;
-  return { mode: "cli", title: `CLI + log tail (${why}${status.detail && !why.includes(status.detail) ? `: ${status.detail}` : ""})` };
+  return { mode: "cli", title: `CLI · stream-json (${why}${status.detail && !why.includes(status.detail) ? `: ${status.detail}` : ""})` };
 }
 
 export const GATEWAY_RESTART_CMD = "hermes gateway restart";

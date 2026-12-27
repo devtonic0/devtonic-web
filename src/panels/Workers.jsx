@@ -1,17 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import { bus } from "../store.js";
+import { LiveWorkerDiff, WorkerDiff } from './Review.jsx';
+import { redactSecretText } from '../secret-requests.mjs';
 
-// Workers panel — live view of DETACHED background fix-workers (dispatched via
-// ~/.hermes/scripts/dispatch-fix.sh). These outlive the Devtonic oneshot turn
-// that launched them, so this panel is the only in-app window into what they're
-// doing: live status, a streaming tail of the worker's output (its "thoughts +
-// actions as it goes"), and the final git-verified report when done.
+// Detached workers can outlive their chat. Never read shared agent logs here:
+// an unrelated session can write to those while this job is running.
 const fs = window.require("fs");
 const path = window.require("path");
 const os = window.require("os");
 const { execFile } = window.require("child_process");
 
-const ROOT = path.join(os.homedir(), ".hermes", "fix-workers");
+const ROOT = path.join(process.env.HERMES_HOME || path.join(os.homedir(), ".hermes"), "fix-workers");
 
 // All reads go through fs.promises (fetch) so the 1.5–2 s polls never block
 // the UI thread with synchronous XHR.
@@ -26,6 +25,14 @@ async function readText(p, tailBytes) {
 
 async function readJSON(p) {
   try { return JSON.parse(await fsp.readFile(p, "utf8")); } catch { return null; }
+}
+
+// First open mounts the panel after the event; subsequent opens reuse it.
+let requestedWorker = null;
+export function openWorker(id) {
+  requestedWorker = id;
+  bus.emit('open-tab', { id: 'workers' });
+  bus.emit('select-worker', id);
 }
 
 // Enumerate worker state dirs and read their status without blocking.
@@ -47,7 +54,7 @@ async function scanWorkers() {
     const started = parseInt((startedTxt || "0").trim(), 10) || 0;
     // Alive check: state says running AND the pid is live.
     let alive = false;
-    if (state === "running" && pid) {
+    if (state === "running" && /^[1-9]\d*$/.test(pid)) {
       try { await process.kill(+pid, 0); alive = true; } catch { alive = false; }
     }
     return { id, dir, state, pid, started, report, alive };
@@ -63,25 +70,15 @@ function fmtAgo(epoch) {
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
-// Live output tail for a running (or finished) worker — the "thinking" stream.
-// While running, prefer live.log (the tailed agent.log = step-by-step thoughts +
-// tool activity, like the CLI feed). worker.out only gets the FINAL answer, so on
-// completion we show that plus stderr. `hermes -z` writes nothing to stdout until
-// the end, which is why a running worker needs live.log to look alive.
+// Only display this worker's own public output; stderr is diagnostic data.
 function WorkerTail({ dir, live }) {
   const [text, setText] = useState("");
   const preRef = useRef(null);
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      const [liveLog, out, err] = await Promise.all([
-        live ? readText(path.join(dir, "live.log"), 40000) : "",
-        readText(path.join(dir, "worker.out"), 24000),
-        readText(path.join(dir, "worker.err"), 6000),
-      ]);
-      if (cancelled) return;
-      const body = (liveLog.trim() || out || "");
-      setText(body + (err ? `\n\n─── stderr ───\n${err}` : ""));
+      const out = await readText(path.join(dir, "worker.out"), 24000);
+      if (!cancelled) setText(redactSecretText(out));
     };
     load();
     const iv = setInterval(load, live ? 1500 : 10000);
@@ -92,26 +89,27 @@ function WorkerTail({ dir, live }) {
   }, [text]);
   return (
     <pre className="worker-tail" ref={preRef}>
-      {text.trim() || "(no output yet — worker starting up)"}
+      {text.trim() || (live ? 'Running. The summary will appear here when ready.' : 'No output recorded.')}
     </pre>
   );
 }
 
 export default function Workers() {
   const [workers, setWorkers] = useState([]);
-  const [openId, setOpenId] = useState(null);
+  const [openId, setOpenId] = useState(requestedWorker);
   const [, tick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     const refresh = () => scanWorkers().then(w => { if (!cancelled) setWorkers(w); });
     refresh();
+    const off = bus.on('select-worker', id => { refresh(); setOpenId(id); });
     const iv = setInterval(() => { refresh(); tick(x => x + 1); }, 2000);
-    return () => { cancelled = true; clearInterval(iv); };
+    return () => { off(); cancelled = true; clearInterval(iv); };
   }, []);
 
   function kill(pid) {
-    if (!pid) return;
+    if (!/^[1-9]\d*$/.test(pid)) return;
     execFile("kill", ["-15", String(pid)], () => setTimeout(() => scanWorkers().then(setWorkers), 600));
   }
 
@@ -172,10 +170,12 @@ export default function Workers() {
                 )}
               </div>
 
-              {open.report && (
+              {open.alive && <LiveWorkerDiff key={`${open.id}:${open.started}`} worker={open} />}
+              {!open.alive && open.report && (
                 <div className="worker-report">
-                  <div className="worker-report-title">git state (source of truth)</div>
-                  {(open.report.git || []).map(g => (
+                  <WorkerDiff key={`${open.id}:${open.report.started_at}`} worker={open} />
+                  <div className="worker-report-title">Git state at completion</div>
+                  {(Array.isArray(open.report.git) ? open.report.git : []).map(g => (
                     <div key={g.repo} className={`worker-git ${g.dirty > 0 ? "dirty" : ""}`}>
                       <span className="worker-git-repo">{g.repo}</span>
                       <span className="worker-git-branch">{g.branch}</span>
@@ -187,9 +187,9 @@ export default function Workers() {
               )}
 
               <div className="worker-report-title">
-                {open.alive ? "live output — worker thoughts + actions" : "final output"}
+                {open.alive ? "worker output" : "final output"}
               </div>
-              <WorkerTail dir={open.dir} live={open.alive} />
+              <WorkerTail key={open.dir} dir={open.dir} live={open.alive} />
             </>
           )}
         </div>

@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { createModelPinner } from "../src/platform/model-pin.js";
-import { modelPinBody, pinSessionModel, agentStatus } from "../server/agent-api.mjs";
+import { modelPinBody, pinSessionModel, agentStatus, handleAgentRoute } from "../server/agent-api.mjs";
 
 const KEY = "pin-agent-key";
 
@@ -51,6 +52,45 @@ test("model pinner: a refused pin falls back to per-turn model without retrying 
   assert.equal(n, 1, "same refused model isn't retried");
   await p.prepare({ status, session: "s", model: "y", provider: "p" });
   assert.equal(n, 2, "a different model is tried");
+});
+
+test("cancelling a model change invalidates the old pin and does not cache a refusal", async () => {
+  const ctl = new AbortController();
+  const opts = { status: { modelLock: true }, session: "s", model: "next" };
+  const calls = [];
+  const p = createModelPinner({ pin: async (_session, {model}, signal) => {
+    calls.push(model);
+    if (calls.length !== 2) return { ok: true };
+    assert.equal(signal, ctl.signal);
+    ctl.abort();
+    return { ok: false, error: "request aborted" };
+  } });
+  await p.prepare({ ...opts, model: "old" });
+  const result = await p.prepare({ ...opts, signal: ctl.signal });
+  assert.equal(result.error, undefined);
+  assert.equal(p.current("s"), null);
+  assert.equal((await p.prepare(opts)).changed, true);
+  assert.deepEqual(calls, ["old", "next", "next"]);
+});
+
+test("disconnecting during session lookup cancels upstream preflight before pinning or sending", async () => {
+  for (const route of ["/api/agent/sessions/s/model", "/api/agent/chat"]) {
+    const res = new EventEmitter();
+    const calls = [];
+    const fetchImpl = async (url, options) => {
+      calls.push({url, signal: options.signal});
+      res.destroyed = true;
+      res.emit('close');
+      return new Response('{}');
+    };
+    res.writeHead = res.end = () => assert.fail('response was already closed');
+    await handleAgentRoute({method:'POST'}, res, route, {
+      readBody: async () => JSON.stringify({session:'s', model:'next', message:'test'}),
+      getConfig: () => ({url:'http://agent.test', key:KEY}), fetchImpl,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].signal.aborted, true);
+  }
 });
 
 test("modelPinBody validates ids", () => {

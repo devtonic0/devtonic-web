@@ -104,3 +104,20 @@ test("per-project chat sessions with legacy history fallback", () => {
   store.saveSettings({ chatHistory: { a: [{ legacy: true }], [store.chatHistoryKey(root, "a")]: [{ scoped: true }] } });
   assert.deepEqual(store.historyForProject(root, "a"), [{ scoped: true }]);
 });
+
+test('off-screen worker results and delayed git diffs persist only in their launching conversation', async () => {
+  const target = {root:'/qa/one',session:'original'};
+  const seen=[];
+  const stop=store.bus.on('chat-message',e => seen.push(e.key));
+  store.setProjectSessions(target.root,['original','other'],'other');
+  store.appendChatMessage(target, {who:'hermes',id:'reply',text:'hello'});
+  store.appendChatMessage(target, {who:'worker',text:'worker done'}, {workerReportsSeen:{QA:{start:101}}});
+  store.attachChatDiff(target, 'reply', {stat:'file',full:'private patch'});
+  const settings = await env.readSettings();
+  assert.deepEqual(settings.workerReportsSeen,{QA:{start:101}});
+  assert.equal(store.historyForProject(target.root,'other'),null);
+  assert.deepEqual(settings.chatHistory['/qa/one::original'].map(m=>m.text),['hello','worker done']);
+  assert.deepEqual(settings.chatHistory['/qa/one::original'][0].diff,{stat:'file'});
+  assert.deepEqual(seen,['/qa/one::original','/qa/one::original']);
+  stop();
+});

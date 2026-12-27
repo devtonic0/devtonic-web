@@ -25,6 +25,11 @@ if (!window.require) {
   const envRes = await fetch("/api/env", { headers: { "x-devtonic-token": TOKEN } });
   if (envRes.status === 401) throw new Error("devtonic-web: bad or missing token — open the URL printed by the server");
   const ENV = await envRes.json();
+  // Preserve presence checks for conflicts in Secrets, not the values. These
+  // names must not be forwarded by spreading process.env into a child env.
+  for (const name of ENV.inheritedNames ?? []) {
+    if (!Object.hasOwn(ENV.env, name)) Object.defineProperty(ENV.env, name, { value: undefined });
+  }
 
   // ---- fs ----
   const rpc = fetchRpc(TOKEN);
@@ -58,10 +63,18 @@ if (!window.require) {
   function socket() {
     if (wsReady) return wsReady;
     wsReady = new Promise((res, rej) => {
-      ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/proc?token=${TOKEN}`);
+      const auth = btoa(String.fromCharCode(...new TextEncoder().encode(TOKEN)))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/proc`,
+        ['devtonic', `auth.${auth}`]);
       ws.onopen = () => res(ws);
       ws.onerror = rej;
-      ws.onclose = () => { wsReady = null; };
+      ws.onclose = () => {
+        wsReady = null;
+        // A disconnected turn cannot be retried safely. Finish each listener
+        // once rather than leaving its panel permanently busy.
+        for (const handler of [...handlers.values()]) handler({ t: "close", code: null });
+      };
       ws.onmessage = ev => { const m = JSON.parse(ev.data); handlers.get(m.id)?.(m); };
     });
     return wsReady;
@@ -85,11 +98,11 @@ if (!window.require) {
       else if (m.t === "err") p.stderr.emit("data", m.data);
       else if (m.t === "pid") p.pid = m.pid;
       else if (m.t === "error") p.emit("error", new Error(m.message));
-      else if (m.t === "close") { handlers.delete(id); p.emit("close", m.code); p.emit("exit", m.code); }
+      else if (m.t === "close") { handlers.delete(id); p.emit("close", m.code, m.signal); p.emit("exit", m.code, m.signal); }
     });
     const { stdio, ...rest } = opts;
     socket().then(s => { s.send(JSON.stringify({ t: "spawn", id, file, args, opts: rest })); queue.splice(0).forEach(m => s.send(JSON.stringify(m))); })
-      .catch(e => p.emit("error", e));
+      .catch(e => { handlers.delete(id); p.emit("error", e); });
     return p;
   }
   function execFile(file, args, opts, cb) {
