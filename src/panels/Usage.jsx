@@ -2,9 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { loadSettings, saveSettings } from "../store.js";
 import {
-  USAGE_READER, buckets, costText, dailyAlert, parseUsageLog, summarizeUsage,
+  USAGE_READER, buckets, costText, dailyAlert, equivalentText, parseUsageLog, summarizeUsage,
   threshold, usagePaths, usageWindow,
 } from "./usage-data.mjs";
+import { discoverRates } from "./usage-prices.mjs";
 import "./usage.css";
 
 const { execFile } = window.require("child_process");
@@ -58,17 +59,18 @@ async function readUsage(now) {
   }
 }
 
-function ModelUsage({ model, rates, onRate }) {
+function ModelUsage({ model, rates, found, onRate }) {
   return (
     <article className="du-model">
       <div className="du-line"><strong>{model.model}</strong><b>{costText(model)}</b></div>
       <div className="du-note">{model.provider} · {calls(model)} calls · {count(model.tokens)} tokens</div>
+      {model.included && <div className="du-note">Included usage · API equivalent {equivalentText(model)}</div>}
       <div className="du-breakdown">
         {Object.entries(buckets).map(([field, label]) => <span key={field}>{label} <b>{count(model[field])}</b></span>)}
       </div>
       {model.needsRates && <details>
-        <summary>{rates ? "Edit estimate" : "Set rates for unpriced calls"}</summary>
-        <p className="du-note">USD per million tokens. Fill each used category. Blank means unknown, not free. Hermes amounts take precedence.</p>
+        <summary>{rates ? "Edit estimate" : found ? "View or override rates" : "Set rates manually"}</summary>
+        <p className="du-note">USD per million tokens. Blank uses the listed rate, if available. Recorded amounts always take precedence.</p>
         <form className="du-fields" onSubmit={event => {
           event.preventDefault();
           const values = {};
@@ -78,7 +80,8 @@ function ModelUsage({ model, rates, onRate }) {
           onRate(model.key, values);
         }}>
           {Object.entries(buckets).map(([field, label]) => <label key={field}>{label}
-            <input type="number" name={field} min="0" step="any" placeholder="—" defaultValue={rates?.[field] ?? ""} />
+            <input type="number" name={field} min="0" step="any" placeholder={found?.[field] ?? "—"} defaultValue={rates?.[field] ?? ""} />
+            {found?.[field] != null && <span>Listed: ${found[field]}</span>}
           </label>)}
           <button>Apply rates</button>
         </form>
@@ -92,7 +95,8 @@ export default function Usage() {
   const [settings, setSettings] = useState(() => {
     const s = loadSettings();
     // Legacy prices contained speculative defaults, even after an unrelated edit.
-    return { usageWarn: threshold(s.usageWarn ?? 10), usageLimit: threshold(s.usageLimit ?? 25), usageRates: s.usageRates ?? {} };
+    return { usageWarn: threshold(s.usageWarn ?? 10), usageLimit: threshold(s.usageLimit ?? 25),
+      usageRates: s.usageRates ?? {}, usageCatalog: s.usageCatalog };
   });
   const [period, setPeriod] = useState(7);
   const [data, setData] = useState(null);
@@ -100,6 +104,8 @@ export default function Usage() {
   const [saveError, setSaveError] = useState("");
   const [busy, setBusy] = useState(true);
   const [refresh, setRefresh] = useState(0);
+  const [finding, setFinding] = useState(false);
+  const [lookupError, setLookupError] = useState("");
 
   useEffect(() => {
     let live = true, pending = false;
@@ -138,7 +144,27 @@ export default function Usage() {
     save({ usageRates: next });
   }
 
-  const report = useMemo(() => data && summarizeUsage(data.rows, data.keys.slice(0, period), settings.usageRates), [data, period, settings.usageRates]);
+  async function findPrices() {
+    setFinding(true);
+    setLookupError("");
+    try {
+      // Match all 30 days once, so switching the visible range is local.
+      const rates = await discoverRates(data.rows);
+      // React clears this instance's ref on unmount. A reopened panel owns its own lookup.
+      if (!panel.current) return;
+      if (!Object.keys(rates).length) {
+        setLookupError("No matching list prices. Previous rates kept. Set missing rates by model below.");
+      } else {
+        save({ usageCatalog: { rates, updated: Date.now() } });
+      }
+    } catch {
+      if (panel.current) setLookupError("Could not load prices from models.dev. Previous rates kept. Retry or set rates manually.");
+    } finally { if (panel.current) setFinding(false); }
+  }
+
+  const catalog = settings.usageCatalog;
+  const report = useMemo(() => data && summarizeUsage(data.rows, data.keys.slice(0, period), settings.usageRates, catalog?.rates),
+    [data, period, settings.usageRates, catalog]);
   const { usageWarn, usageLimit } = settings;
   const alert = report && dailyAlert(report.today, usageWarn, usageLimit);
   const peak = report ? Math.max(1, ...report.days.map(d => d.tokens)) : 1;
@@ -150,6 +176,10 @@ export default function Usage() {
         <div className="du-line">
           <h2>Hermes usage</h2>
           <div className="du-actions">
+            <button className="du-find" disabled={finding || !data?.rows.length} onClick={findPrices}
+              title="Download the public models.dev catalog and recalculate locally. No usage data is sent.">
+              {finding ? "Finding prices…" : "Find prices"}
+            </button>
             <select aria-label="Usage period" value={period} onChange={e => setPeriod(Number(e.target.value))}>
               {[1, 7, 14, 30].map(n => <option key={n} value={n}>{n === 1 ? "Today" : `Last ${n} days`}</option>)}
             </select>
@@ -159,6 +189,7 @@ export default function Usage() {
         <div className="du-note" role="status">{busy ? "Reading usage…" : data && `${data.source} · Updated ${data.now.toLocaleTimeString()}`}</div>
         {error && <p className="du-message" role="alert">{error}</p>}
         {saveError && <p className="du-message" role="alert">{saveError}</p>}
+        {lookupError && <p className="du-message" role="alert">{lookupError}</p>}
         {report && <>
           {data.reason ? <p className="du-message">{data.reason} Showing only logged calls{data.clipped ? " from the last 2 MB" : ""}, by local call date. Totals may be incomplete.{data.skipped > 0 && ` ${data.skipped} entries lacked valid counts.`}</p>
             : <div className="du-note">All projects · Local session start date · Includes auxiliary calls</div>}
@@ -168,11 +199,17 @@ export default function Usage() {
               <div><span>Total tokens</span><b>{count(total.tokens)}</b></div>
               <div><span>API calls</span><b>{calls(total)}</b></div>
               <div><span>Cost · USD</span><b>{costText(total)}</b></div>
+              {total.included && <div className="du-equivalent"><span>Included · API equivalent</span><b>{equivalentText(total)}</b></div>}
             </div>
+            {total.needsRates && <div className="du-note" role="status">
+              {catalog?.updated ? `models.dev · ${new Date(catalog.updated).toLocaleString()} · Base token prices, not historical or tiered rates.`
+                : "Find prices downloads the public models.dev catalog. Matching and calculations stay on this device."}
+              {total.included && " Subscription equivalents are for comparison only and excluded from costs and alerts."}
+            </div>}
             <div className="du-breakdown">
               {Object.entries(buckets).map(([field, label]) => <span key={field}>{label} <b>{count(total[field])}</b></span>)}
             </div>
-            {total.unknown > 0 && <p className="du-note">Some calls have no price. Missing amounts are excluded, not counted as free.</p>}
+            {(total.unknown > 0 || total.missingEquivalent) && <p className="du-note">Some rates are missing. Find prices or set rates by model below. Unknown amounts are excluded, not counted as free.</p>}
             {total.estimated && <p className="du-note">≈ includes estimates, not a provider invoice.</p>}
             {!total.callsKnown && <p className="du-note">Call counts are unavailable for some older sessions.</p>}
             {period > 1 && <>
@@ -186,7 +223,7 @@ export default function Usage() {
               ))}</div>
             </>}
             <h3>By model · {period === 1 ? "today" : `${period} days`}</h3>
-            {report.models.map(model => <ModelUsage key={model.key} model={model} rates={settings.usageRates[model.key]} onRate={setRate} />)}
+            {report.models.map(model => <ModelUsage key={model.key} model={model} rates={settings.usageRates[model.key]} found={catalog?.rates?.[model.key]} onRate={setRate} />)}
           </>}
           <details className="du-budget">
             <summary>Daily alerts · {costText(report.today)} today</summary>

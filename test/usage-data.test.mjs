@@ -113,6 +113,33 @@ function fixture(t, statements) {
 const needsPython = { skip: !python && "Python 3 with sqlite3 unavailable" };
 const ts = Math.floor(+now / 1000) - 60;
 
+test("state.db keeps included estimates separate from charges and unpriced tokens on the same day", needsPython, t => {
+  const { read } = fixture(t, `
+    CREATE TABLE sessions(id TEXT, started_at REAL, model TEXT, billing_provider TEXT, input_tokens INTEGER,
+      output_tokens INTEGER, estimated_cost_usd REAL, actual_cost_usd REAL, cost_status TEXT);
+    INSERT INTO sessions VALUES
+      ('plan',${ts},'demo','openai-codex',1000000,0,12,0,'included'),
+      ('default',${ts},'demo','openai-codex',1000000,0,0,0,'included'),
+      ('charged',${ts},'demo','openai-codex',1000000,0,12,3,'included'),
+      ('legacy',${ts},'other',' OpenAI-Codex ',1000000,0,0,0,NULL);
+  `);
+  const result = read();
+  assert.equal(result.status, 0, result.stderr);
+  const rows = JSON.parse(result.stdout);
+  const plan = rows.find(r => r.amount === 12);
+  assert.equal(plan.kind, 'included');
+  const { today } = summarizeUsage([plan], keys);
+  assert.equal(costText(today), 'Included');
+  assert.equal(today.amount, 0);
+  assert.equal(today.equivalent, 12);
+  assert.equal(dailyAlert(today, 1, 10), '');
+  const rates = Object.fromEntries(rows.map(r => [rateKey(r), { input: 2 }]));
+  const report = summarizeUsage(rows, keys, {}, rates);
+  assert.equal(costText(report.today), '$3.00');
+  assert.equal(report.today.equivalent, 16);
+  assert.equal(dailyAlert(report.today, 3, 10), 'warn');
+});
+
 test("read-only Hermes query splits switched models, adds auxiliary usage once and keeps legacy sessions", needsPython, t => {
   const { db, read } = fixture(t, `
     CREATE TABLE sessions(id TEXT, started_at REAL, model TEXT, billing_provider TEXT, input_tokens INTEGER,

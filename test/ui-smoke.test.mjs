@@ -65,6 +65,13 @@ const ignorable = text => IGNORED.some(re => re.test(text));
 test("ui smoke: every panel renders without console errors", { skip, timeout: 120000 }, async () => {
   assert.ok(chrome, "CI needs Chrome/Chromium for the UI smoke test (set DEVTONIC_CHROME)");
   const home = fixtureHome();
+  const logs = path.join(home, '.hermes', 'logs');
+  fs.mkdirSync(logs, { recursive:true });
+  const stamp = new Date(Date.now() - 1000).toISOString();
+  fs.writeFileSync(path.join(logs, 'agent.log'), [
+    `${stamp} INFO agent.turn_usage: API call #1: model=gpt-demo provider=openai in=1000000 out=0`,
+    `${stamp} INFO agent.turn_usage: API call #2: model=gpt-demo-900k provider=openai-codex in=2000000 out=0`,
+  ].join('\n'));
   const srv = await bootServer(home);
   const browser = await launchChrome(chrome);
   const errors = [];
@@ -106,6 +113,57 @@ test("ui smoke: every panel renders without console errors", { skip, timeout: 12
         const pane = tab?.closest('.dock-panel')?.querySelector('.dock-tabpane-active');
         return !!pane?.querySelector('.panel-body') && pane.getBoundingClientRect().height > 0;
       })()`), { label: `panel "${title}" to render` });
+      if (title === 'Usage') {
+        const js = evaluate;
+        const until = (expr, label) => waitFor(() => js(expr), { label });
+        const click = selector => js(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        await until(`document.querySelectorAll('.du-model').length === 2`, 'usage from the isolated profile');
+        const spend = `[...document.querySelectorAll('.du-metrics span')].find(el => el.textContent === 'Cost · USD')?.nextElementSibling.textContent`;
+        const equivalent = `document.querySelector('.du-equivalent b').textContent`;
+        const setManual = value => js(`(() => {
+          const model = [...document.querySelectorAll('.du-model')].find(el => el.querySelector('strong').textContent === 'gpt-demo');
+          model.querySelector('input[name=input]').value = ${JSON.stringify(value)};
+          model.querySelector('form').requestSubmit();
+        })()`);
+        const reopenUsage = async () => {
+          await click('.dock-tab:has([aria-controls$="-panel-usage"]) .dock-tab-close-btn');
+          await until(`!document.querySelector('.dt-usage')`, 'Usage unmounted');
+          await click('[data-panel=usage]');
+          await until(`document.querySelectorAll('.du-model').length === 2`, 'Usage reopened');
+        };
+        await js(`(() => {
+          const original = window.fetch;
+          const price = input => Response.json({ openai:{ models:{ 'gpt-demo':{ cost:{ input, output:10 } } } } });
+          const replies = [price(2), new Response(null, { status:503 }),
+            new Promise(resolve => { window.finishOldLookup = () => resolve(price(9)); }), price(4)];
+          window.fetch = async (url, init) => {
+            if (url !== 'https://models.dev/api.json') return original(url, init);
+            const response = replies.shift();
+            if (!replies.length) window.fetch = original;
+            return response;
+          };
+        })()`);
+        await click('.du-find');
+        await until(`${spend} === '≈$2.00'`, 'list price spend');
+        assert.equal(await js(equivalent), '≈$4.00');
+        await setManual('3');
+        await until(`${spend} === '≈$3.00'`, 'manual price wins');
+        await click('.du-find');
+        await until(`document.querySelector('.dt-usage [role=alert]')?.textContent.includes('Previous rates kept')`, 'lookup failure');
+        assert.equal(await js(spend), '≈$3.00');
+        assert.equal(await js(equivalent), '≈$4.00');
+        await setManual('');
+        await until(`${spend} === '≈$2.00'`, 'blank restores the retained list price');
+        await click('.du-find');
+        await until(`!!document.querySelector('.du-find:disabled')`, 'slow lookup pending');
+        await reopenUsage();
+        await click('.du-find');
+        await until(`${spend} === '≈$4.00'`, 'new lookup after reopening');
+        await js(`window.finishOldLookup()`);
+        await reopenUsage(); // Read saved prices, not just the current component's state.
+        assert.equal(await js(spend), '≈$4.00');
+        assert.equal(await js(equivalent), '≈$8.00');
+      }
       if (title === 'Notes') {
         await waitFor(() => evaluate(`!!document.querySelector('.notes-edit')`), { label: 'notes loaded' });
         await evaluate(`document.querySelector('.notes-toolbar button:last-child').click()`);

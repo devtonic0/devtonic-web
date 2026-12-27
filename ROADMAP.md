@@ -34,6 +34,7 @@ Items are worked top-down by the autonomous improvement loop. When an item lands
 - [x] First-run onboarding: detect missing agent and show install instructions (wizard with per-platform steps + broken `DEVTONIC_HERMES` detection, persistent banner after skip) ([#18](https://github.com/devtonic0/devtonic-web/pull/18))
 
 ## Browser workspace parity
+- [x] Find provider prices in Usage, recalculate estimates locally and separate subscription comparisons from spend.
 - [x] Replace Tasks with live Agents: show the current prompt, reported plan steps, pending follow-ups and verified project workers. Keep cron controls in Schedules.
 - [x] Show only the active prompt’s checklist in Tasks, with step transitions and automatic clearing at turn end.
 - [x] Queue follow-ups, interrupt with a priority prompt, remove queued items and resume after a stop.

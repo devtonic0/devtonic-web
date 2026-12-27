@@ -71,13 +71,16 @@ for day, model, provider, inp, out, read, write, calls, estimate, actual, status
     kind, amount = 'unknown', 0
     if actual is not None and (actual > 0 or status == 'actual'):
         kind, amount = 'actual', actual
-    elif estimate is not None and (estimate > 0 or status == 'estimated'):
-        kind, amount = 'estimated', estimate
     elif status == 'included':
         kind = 'included'
+        if estimate is not None and 0 < estimate < math.inf:
+            amount = estimate
+    elif estimate is not None and (estimate > 0 or status == 'estimated'):
+        kind, amount = 'estimated', estimate
     if not math.isfinite(amount) or amount < 0:
         kind, amount = 'unknown', 0
-    key = day, model, provider, kind, aux, calls is None
+    # Keep tokens needing a rate separate from recorded equivalents on the same day.
+    key = day, model, provider, kind, aux, calls is None, amount > 0
     if key not in groups:
         groups[key] = dict(day=day, model=model, provider=provider, kind=kind, amount=0,
                            aux=bool(aux), calls=None if calls is None else 0, input=0, output=0, read=0, write=0)
@@ -136,11 +139,12 @@ export function parseUsageLog(text, now) {
   return { rows, skipped };
 }
 
+export const billingRoute = provider => provider?.trim().toLowerCase();
 export const rateKey = ({ provider, model }) => JSON.stringify([provider, model]);
 export const buckets = { input: "Fresh input", output: "Output", read: "Cache read", write: "Cache write" };
 const validMoney = value => Number.isFinite(value) && value >= 0;
 
-function manualCost(row, rates) {
+function estimateCost(row, rates) {
   let amount = 0;
   for (const field of Object.keys(buckets)) {
     if (!row[field]) continue;
@@ -152,10 +156,11 @@ function manualCost(row, rates) {
 
 function empty() {
   return { input: 0, output: 0, read: 0, write: 0, tokens: 0, calls: 0, callsKnown: true, auxCalls: 0,
-    amount: 0, unknown: 0, paid: false, included: false, estimated: false, needsRates: false };
+    amount: 0, unknown: 0, paid: false, included: false, estimated: false, needsRates: false,
+    equivalent: null, missingEquivalent: false };
 }
 
-export function summarizeUsage(rows, keys, rates = {}) {
+export function summarizeUsage(rows, keys, rates = {}, catalog = {}) {
   const days = keys.map(day => ({ day, ...empty() }));
   const byDay = new Map(days.map(day => [day.day, day]));
   const models = new Map();
@@ -167,9 +172,13 @@ export function summarizeUsage(rows, keys, rates = {}) {
     const provider = row.provider || "Unknown provider";
     const key = rateKey({ provider, model });
     if (!models.has(key)) models.set(key, { key, model, provider, ...empty() });
-    const recorded = (row.kind === "actual" || row.kind === "estimated") && validMoney(row.amount);
-    const needsRates = !recorded && row.kind !== "included";
-    const amount = recorded ? row.amount : needsRates ? manualCost(row, rates?.[key]) : 0;
+    const actual = row.kind === "actual" && validMoney(row.amount);
+    // Legacy Codex rows can lack a status. Only actual charges count as spend.
+    const included = !actual && (row.kind === "included" || billingRoute(provider) === "openai-codex");
+    // A zero subscription estimate is a default, not a recorded API equivalent.
+    const estimate = row.kind === "estimated" || row.kind === "included";
+    const recorded = actual || (estimate && validMoney(row.amount) && (!included || row.amount > 0));
+    const amount = recorded ? row.amount : estimateCost(row, { ...catalog?.[key], ...rates?.[key] });
     for (const stats of [day, total, models.get(key)]) {
       for (const field of Object.keys(buckets)) stats[field] += row[field];
       stats.tokens += row.input + row.output + row.read + row.write;
@@ -177,9 +186,12 @@ export function summarizeUsage(rows, keys, rates = {}) {
         stats.calls += row.calls;
         if (row.aux) stats.auxCalls += row.calls;
       } else stats.callsKnown = false;
-      stats.needsRates ||= needsRates;
-      if (amount === null) stats.unknown++;
-      else if (row.kind === "included") stats.included = true;
+      stats.needsRates ||= !recorded;
+      if (included) {
+        stats.included = true;
+        if (amount === null) stats.missingEquivalent = true;
+        else stats.equivalent = (stats.equivalent ?? 0) + amount;
+      } else if (amount === null) stats.unknown++;
       else {
         stats.paid = true;
         stats.amount += amount;
@@ -190,11 +202,18 @@ export function summarizeUsage(rows, keys, rates = {}) {
   return { total, today: days[0], days, models: [...models.values()].sort((a, b) => b.tokens - a.tokens) };
 }
 
+function usd(n) {
+  return n > 0 && n < 0.0001 ? "<$0.0001" : `$${n.toFixed(n > 0 && n < 0.01 ? 4 : 2)}`;
+}
+
 export function costText(stats) {
   if (!stats.paid) return stats.included && !stats.unknown ? "Included" : "—";
-  const n = stats.amount;
-  const value = n > 0 && n < 0.0001 ? "<$0.0001" : `$${n.toFixed(n > 0 && n < 0.01 ? 4 : 2)}`;
-  return `${stats.estimated ? "≈" : ""}${value}${stats.unknown ? " partial" : ""}`;
+  return `${stats.estimated ? "≈" : ""}${usd(stats.amount)}${stats.unknown ? " partial" : ""}`;
+}
+
+export function equivalentText(stats) {
+  if (stats.equivalent == null) return "—";
+  return `≈${usd(stats.equivalent)}${stats.missingEquivalent ? " partial" : ""}`;
 }
 
 export function threshold(value) {
