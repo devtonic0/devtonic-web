@@ -1,7 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import DockLayout from "rc-dock";
+import DockLayout, { isDragging } from "rc-dock";
+import { GripVertical, Maximize2, Minimize2, Undo2 } from 'lucide-react';
+import { defaultLayout, restoreLayout } from './dock-layout.mjs';
 import "rc-dock/dist/rc-dock.css";
+import "./workspace.css";
 import Chat from "./panels/Chat.jsx";
+import Review from './panels/Review.jsx';
+import { beginWorkerReview, deliverWorker } from './reviews.js';
 import Flow from "./panels/Flow.jsx";
 import Progress from "./panels/Progress.jsx";
 import Notes from "./panels/Notes.jsx";
@@ -19,64 +24,87 @@ import Database from "./panels/Database.jsx";
 import Settings from "./panels/Settings.jsx";
 import Help from "./panels/Help.jsx";
 import Processes from "./panels/Processes.jsx";
-import Workers from "./panels/Workers.jsx";
+import Workers, { openWorker } from "./panels/Workers.jsx";
 import Servers from "./panels/Servers.jsx";
-import Tasks from "./panels/Tasks.jsx";
+import Agents from './panels/Agents.jsx';
+import Schedules from './panels/Schedules.jsx';
+import { agentMonitor } from './agent-monitor.mjs';
 import Autosetup from "./panels/Autosetup.jsx";
 import { lazyPanel } from "./panels/lazy.jsx";
 
 // Heavy panels live in their own chunks (see src/panels/lazy.jsx).
 const Map3D = lazyPanel(() => import("./panels/Map3D.jsx"), "Map");
 const Code = lazyPanel(() => import("./panels/Code.jsx"), "Code");
-import { bus } from "./store.js";
-import { projectRoot, setProject, recentProjects, loadSettings, saveSettings } from "./store.js";
-import logoUrl from "../assets/logo-small.png";
+import { bus, projectRoot, setProject, loadSettings, saveSettings } from "./store.js";
+import Navigation, { PanelLabel } from './Navigation.jsx';
 
 import { pickFolder, reloadApp, setUiScale, notify } from "./platform/web.js";
-import { scanWorkerReports, formatWorkerReport } from "./platform/worker-reports.js";
+import { createWorkerInbox } from './worker-inbox.mjs';
 import { hermesFound } from "./platform/hermes.js";
 import { shouldShowWizard, shouldShowBanner } from "./platform/onboarding-model.js";
 
 const TABS = {
-  chat: { id: "chat", title: "⚡ Hermes", content: <Chat />, closable: true },
-  usage: { id: "usage", title: "◔ Usage", content: <Usage />, closable: true },
-  tasks: { id: "tasks", title: "⚡ Tasks", content: <Tasks />, closable: true },
-  workers: { id: "workers", title: "⚙ Workers", content: <Workers />, closable: true },
-  procs: { id: "procs", title: "⚙ Processes", content: <Processes />, closable: true },
-  servers: { id: "servers", title: "🚀 Servers", content: <Servers />, closable: true },
-  map: { id: "map", title: "🌐 Map", content: <Map3D />, closable: true },
-  browser: { id: "browser", title: "◎ Browser", content: <Browser />, closable: true },
-  arch: { id: "arch", title: "🏛 Architecture", content: <Architecture />, closable: true },
-  features: { id: "features", title: "🧩 Features", content: <FeatureMap />, closable: true },
-  flow: { id: "flow", title: "🗺 Flow", content: <Flow />, closable: true },
-  progress: { id: "progress", title: "▣ Progress", content: <Progress />, closable: true },
-  terminal: { id: "terminal", title: "❯ Terminal", content: <Terminal />, closable: true },
-  git: { id: "git", title: "⎇ Git", content: <Git />, closable: true },
-  notes: { id: "notes", title: "✎ Notes", content: <Notes />, closable: true },
-  code: { id: "code", title: "⌥ Code", content: <Code />, closable: true },
-  config: { id: "config", title: "⚙ Config", content: <Config />, closable: true },
-  secrets: { id: "secrets", title: "🔑 Secrets", content: <Secrets />, closable: true },
-  workspace: { id: "workspace", title: "⇪ Workspace", content: <Workspace />, closable: true },
-  database: { id: "database", title: "🗄 Database", content: <Database />, closable: true },
-  settings: { id: "settings", title: "⚙ Settings", content: <Settings />, closable: true },
-  help: { id: "help", title: "? Help", content: <Help />, closable: true },
+  chat: { label: "Hermes", content: <Chat /> },
+  usage: { label: "Usage", content: <Usage /> },
+  // Keep the saved dock ID so existing split layouts reopen in place.
+  tasks: { label: "Agents", content: <Agents /> },
+  schedules: { label: "Schedules", content: <Schedules /> },
+  workers: { label: "Workers", content: <Workers /> },
+  procs: { label: "Processes", content: <Processes /> },
+  servers: { label: "Servers", content: <Servers /> },
+  map: { label: "Map", content: <Map3D /> },
+  browser: { label: "Browser", content: <Browser /> },
+  arch: { label: "Architecture", content: <Architecture /> },
+  features: { label: "Features", content: <FeatureMap /> },
+  flow: { label: "Flow", content: <Flow /> },
+  progress: { label: "Progress", content: <Progress /> },
+  terminal: { label: "Terminal", content: <Terminal /> },
+  git: { label: "Git", content: <Git /> },
+  review: { label: "Git diff", content: <Review /> },
+  notes: { label: "Notes", content: <Notes /> },
+  code: { label: "Code", content: <Code /> },
+  config: { label: "Config", content: <Config /> },
+  secrets: { label: "Secrets", content: <Secrets /> },
+  workspace: { label: "Workspace", content: <Workspace /> },
+  database: { label: "Database", content: <Database /> },
+  settings: { label: "Settings", content: <Settings /> },
+  help: { label: "Help", content: <Help /> },
 };
 
-const DEFAULT_LAYOUT = {
-  dockbox: {
-    mode: "horizontal",
-    children: [
-      { mode: "vertical", size: 340, children: [{ tabs: [TABS.chat, TABS.tasks, TABS.workers, TABS.usage, TABS.servers, TABS.procs] }] },
-      {
-        mode: "vertical",
-        size: 640,
-        children: [
-          { tabs: [TABS.map, TABS.browser, TABS.arch, TABS.features] },
-          { size: 260, tabs: [TABS.progress, TABS.terminal, TABS.git, TABS.database, TABS.flow, TABS.notes] },
-        ],
-      },
-      { mode: "vertical", size: 460, children: [{ tabs: [TABS.code, TABS.config, TABS.secrets] }] },
-    ],
+const layoutKey = 'devtonic.workspace.v1';
+const VisibleTabs = React.createContext([]);
+
+// Keep a mounted module alive when it changes panes, without initializing
+// hidden modules (e.g. a terminal) just because they're in a saved layout.
+function VisitedPanel({ id, children }) {
+  const active = React.useContext(VisibleTabs).includes(id);
+  const [visited, setVisited] = useState(false);
+  useEffect(() => { if (active) setVisited(true); }, [active]);
+  return active || visited ? children : null;
+}
+
+function loadTab({ id }) {
+  const { label, content } = TABS[id];
+  const pinned = id === 'chat' || id === 'code';
+  return {
+    id, title: <PanelLabel id={id} label={label} />,
+    content: pinned ? content : <VisitedPanel id={id}>{content}</VisitedPanel>,
+    cached: true, group: 'workspace', minWidth: 200, minHeight: 150, closable: !pinned,
+  };
+}
+const groups = {
+  workspace: {
+    floatable: false, animated: false, maximizable: true,
+    panelExtra(panel, dock) {
+      const full = panel.parent.mode === 'maximize';
+      return <div className="pane-tools">
+        {!full && <span className="pane-grip" title="Drag to move this entire pane"><GripVertical size={16} /></span>}
+        <button title={full ? 'Restore pane' : 'Maximize pane'} onMouseDown={e => e.stopPropagation()}
+          onClick={() => dock.dockMove(panel, null, 'maximize')}>
+          {full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+        </button>
+      </div>;
+    },
   },
 };
 
@@ -103,6 +131,15 @@ function RestartBanner() {
 
 export default function App() {
   const dockRef = useRef(null);
+  const previousLayout = useRef(null);
+  const [initialLayout] = useState(() => restoreLayout(localStorage.getItem(layoutKey), Object.keys(TABS)));
+  const [undo, setUndo] = useState(null);
+  useEffect(() => { trackPanels(dockRef.current.saveLayout()); }, []);
+  useEffect(() => {
+    if (!undo) return;
+    const timer = setTimeout(() => setUndo(null), 8000);
+    return () => clearTimeout(timer);
+  }, [undo]);
   useEffect(() => {
     const z = loadSettings().uiScale;
     if (z && z !== 100) setUiScale(z);
@@ -110,54 +147,30 @@ export default function App() {
     // because browsers only allow the prompt from a user gesture.
   }, []);
 
-  // Global background-worker completion poller. Detached fix-workers (dispatched
-  // via ~/.hermes/scripts/dispatch-fix.sh) outlive the chat turn that launched
-  // them and drop a report.json when done. We watch for NEW reports and surface
-  // them right in the chat stream + an OS notification — so worker results land
-  // in-app, not only in Telegram. Dedup by report file mtime we've already seen.
   useEffect(() => {
-    const fsn = window.require("fs");
-    const pth = window.require("path");
-    const oss = window.require("os");
-    const ROOT = pth.join(oss.homedir(), ".hermes", "fix-workers");
-    let stopped = false, busy = false;
-    // Prime the seen-set on first run so we don't replay old reports as "new".
-    let primed = false;
-    // Async scan via fs.promises (see platform/worker-reports.js); overlapping
-    // ticks are skipped so a slow bridge never stacks requests.
-    const tick = async () => {
-      if (stopped || busy) return;
-      busy = true;
-      try {
-        const { seen, changed, reports, listed } = await scanWorkerReports({
-          fsp: fsn.promises, join: pth.join, root: ROOT,
-          seen: loadSettings().workerReportsSeen ?? {}, readNew: primed,
-        });
-        if (stopped || !listed) return;
-        for (const { id, report: rep } of reports) {
-          const ok = rep.ok;
-          bus.emit("worker-report", { id, text: formatWorkerReport(rep), ok });
-          if (loadSettings().workerNotifications !== false) {
-            notify(`${ok ? "✅" : "⚠️"} ${rep.fix_id} worker done`, {
-              body: rep.summary || "",
-              tag: `worker-${id}`,
-              onClick: () => bus.emit("open-tab", { id: "workers" }),
-            });
-          }
-        }
-        if (changed) saveSettings({ workerReportsSeen: seen });
-        primed = true;
-      } finally { busy = false; }
-    };
-    tick();
-    const t = setInterval(tick, 4000);
-    return () => { stopped = true; clearInterval(t); };
+    const path = window.require('path');
+    const inbox = createWorkerInbox({
+      fsp: window.require('fs').promises, path,
+      directory: path.join(process.env.HERMES_HOME || path.join(window.require('os').homedir(), '.hermes'), 'fix-workers'),
+      onActivity: agentMonitor.publishWorkers,
+      load: loadSettings, save: saveSettings, deliver: deliverWorker, beginReview: beginWorkerReview,
+      async alive(pid) { try { await process.kill(pid, 0); return true; } catch { return false; } },
+      notify(id, status, text) {
+        if (loadSettings().workerNotifications === false) return;
+        notify(`${id} ${status}`, { body: text, tag: `worker-${id}`, onClick: () => openWorker(id) });
+      },
+    });
+    const off = bus.on('worker-started', ({ target, receipt }) => inbox.started(target, receipt));
+    inbox.poll();
+    const timer = setInterval(inbox.poll, 3000);
+    return () => { off(); clearInterval(timer); };
   }, []);
 
   const [proj, setProj] = useState(projectRoot);
   const [theme, setTheme] = useState(loadSettings().theme ?? "dark");
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [projMenu, setProjMenu] = useState(false);
+  const [active, setActive] = useState([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => bus.on('chat-busy', setBusy), []);
   const [needsSetup, setNeedsSetup] = useState(() =>
     shouldShowWizard({ setupDone: loadSettings().setupDone, found: hermesFound() }));
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -186,7 +199,6 @@ export default function App() {
   function switchProject(root) {
     setProject(root);
     setProj(root);
-    setProjMenu(false);
   }
 
   // New project: create folder + git init + starter mission.json, then focus
@@ -226,75 +238,77 @@ export default function App() {
 
   function openTab(key) {
     const dock = dockRef.current;
-    if (!dock) return;
+    if (!dock || !Object.hasOwn(TABS, key)) return;
     const existing = dock.find(key);
-    if (existing) {
-      dock.updateTab(key, TABS[key], true);
-    } else {
-      dock.dockMove(TABS[key], null, "float", {
-        left: 200 + Math.random() * 200, top: 120 + Math.random() * 120, width: 640, height: 480,
-      });
+    const full = dock.getLayout().maxbox?.children[0];
+    const target = existing || dock.find('code');
+    if (!target) return;
+    if (full && target.parent !== full) {
+      dock.dockMove(full, null, 'maximize');
+      requestAnimationFrame(() => openTab(key));
+      return;
     }
-    setMenuOpen(false);
+    if (existing) {
+      dock.updateTab(key, null, true);
+    } else {
+      dock.dockMove(loadTab({ id: key }), target.parent, 'middle');
+    }
+    if (key === 'chat') requestAnimationFrame(() => document.querySelector('.chat-input')?.focus());
   }
 
-  // Cross-panel navigation: e.g. Alerts panel's "open" button on a Gmail
-  // arrival broadcasts `open-tab` → this bridges to openTab().
+  // Cross-panel navigation restores a maximized sibling first.
   useEffect(() => bus.on("open-tab", ({ id }) => id && openTab(id)), []);
 
-  // Primary tabs pinned in the bar; the rest in the ⊞ menu.
-  const primary = ["chat", "servers", "map", "git", "terminal", "config"];
-  const overflow = Object.keys(TABS).filter(k => !primary.includes(k));
+  useEffect(() => bus.on('open-file', () => openTab('code')), []);
+  useEffect(() => bus.on('chat-prefill', () => openTab('chat')), []);
+
+  function dragModule(id, event) {
+    const dock = dockRef.current;
+    const full = dock.getLayout().maxbox?.children[0];
+    if (full) dock.dockMove(full, null, 'maximize');
+    const tab = dock.find(id) || loadTab({ id });
+    event.setData({ tab, tabGroup: tab.group }, dock.getDockId());
+    const source = event.component.element;
+    event.startDrag(source, source.querySelector('.panel-label'));
+  }
+
+  function applyLayout(layout, reset = false) {
+    setUndo(reset ? previousLayout.current : null);
+    dockRef.current.loadLayout(layout);
+    trackPanels(layout);
+  }
+
+  function resetLayout() {
+    const open = Object.keys(TABS).filter(id => dockRef.current.find(id));
+    applyLayout(defaultLayout(open), true);
+  }
+
+  function trackPanels(layout, id, direction) {
+    const visible = [];
+    function visit(node) {
+      if (node.activeId) visible.push(node.activeId);
+      node.children?.forEach(visit);
+    }
+    if (layout.maxbox?.children.length) visit(layout.maxbox);
+    else {
+      visit(layout.dockbox);
+      if (isDragging() && ['before-tab', 'after-tab', 'middle', 'left', 'right', 'top', 'bottom'].includes(direction)) {
+        setUndo(previousLayout.current);
+      } else if (['middle', 'remove', 'move'].includes(direction)) setUndo(null);
+      // A maximized layout contains a temporary placeholder, not the actual pane.
+      previousLayout.current = layout;
+      try { localStorage.setItem(layoutKey, JSON.stringify({ dockbox: layout.dockbox })); } catch { /* storage full */ }
+    }
+    setActive(visible);
+  }
 
   return (
-    <div style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
-      <div className="toolbar">
-        <img src={logoUrl} alt="Devtonic" className="brand-logo" />
-        <span className="brand">DEVTONIC</span>
-        <div className="tb-menu-wrap">
-          <button className="proj" onClick={() => setProjMenu(o => !o)} title="Switch project">
-            <span className="proj-dot" /> {proj.split("/").pop() || proj} <span style={{ opacity: .5 }}>▾</span>
-          </button>
-          {projMenu && (
-            <div className="tb-menu" style={{ left: 0, right: "auto" }}>
-              {recentProjects().map(r => (
-                <button key={r} className="tb-menu-item" onClick={() => { setProjMenu(false); openProject(r); }}>
-                  {r.split("/").pop()} <span className="tb-menu-dim">{r}</span>
-                </button>
-              ))}
-              <button className="tb-menu-item" onClick={() => { setProjMenu(false); pickProject(); }}>📂 open folder…</button>
-              <button className="tb-menu-item" onClick={() => { setProjMenu(false); newProject(); }}>✦ new project…</button>
-              <button className="tb-menu-item" onClick={() => { setProjMenu(false); setSetupRoot(proj); }}>✨ re-scan this project</button>
-            </div>
-          )}
-        </div>
-        <div style={{ flex: 1 }} />
-        {primary.map(k => (
-          <button key={k} className="tb-btn" onClick={() => openTab(k)}>{TABS[k].title}</button>
-        ))}
-        <div className="tb-menu-wrap">
-          <button className={`tb-btn ${menuOpen ? "active" : ""}`} onClick={() => setMenuOpen(o => !o)}>⊞ panels</button>
-          {menuOpen && (
-            <div className="tb-menu">
-              {overflow.map(k => (
-                <button key={k} className="tb-menu-item" onClick={() => openTab(k)}>{TABS[k].title}</button>
-              ))}
-            </div>
-          )}
-        </div>
-        <button
-          className="tb-btn theme-toggle"
-          title="Reload Devtonic (fully re-init the UI)"
-          onClick={() => { if (confirm("Reload Devtonic now?")) reloadApp(); }}
-        >↻</button>
-        <button
-          className="tb-btn theme-toggle"
-          title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-          onClick={() => setTheme(t => (t === "dark" ? "light" : "dark"))}
-        >
-          {theme === "dark" ? "☀" : "☾"}
-        </button>
-      </div>
+    <div className="studio">
+      <Navigation tabs={TABS} open={openTab} drag={dragModule} project={proj} active={active} busy={busy}
+        theme={theme} toggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+        actions={{ reset: resetLayout, pick: pickProject, create: newProject, switch: openProject, scan: () => setSetupRoot(proj),
+          reload: () => { if (confirm('Reload Devtonic now?')) reloadApp(); } }} />
+      <main className="workbench">
       {needsSetup && <Setup onDone={() => { saveSettings({ setupDone: true }); setNeedsSetup(false); }} />}
       {showAgentBanner && <AgentBanner onOpenSetup={() => setNeedsSetup(true)} onDismiss={() => setBannerDismissed(true)} />}
       <RestartBanner />
@@ -321,13 +335,22 @@ export default function App() {
           </div>
         </div>
       )}
-      <div style={{ flex: 1, position: "relative" }} onClick={() => { menuOpen && setMenuOpen(false); projMenu && setProjMenu(false); }}>
-        <DockLayout
-          ref={dockRef}
-          defaultLayout={DEFAULT_LAYOUT}
-          style={{ position: "absolute", inset: 6 }}
-        />
+      <div style={{ flex: 1, position: "relative" }}>
+        <VisibleTabs.Provider value={active}>
+          <DockLayout
+            ref={dockRef}
+            defaultLayout={initialLayout}
+            groups={groups}
+            loadTab={loadTab}
+            onLayoutChange={trackPanels}
+            style={{ position: "absolute", inset: 0 }}
+          />
+        </VisibleTabs.Provider>
+        {undo && <div className="layout-toast" role="status">Layout changed
+          <button title="Undo layout change" onClick={() => applyLayout(undo)}><Undo2 size={14} /> Undo</button>
+        </div>}
       </div>
+      </main>
     </div>
   );
 }

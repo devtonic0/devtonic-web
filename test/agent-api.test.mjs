@@ -98,6 +98,7 @@ function fakeAgent({ caps = { features: { session_chat_streaming: true } } } = {
     if (req.url === "/api/sessions" && req.method === "POST") { sessions.add(JSON.parse(body).id); return json(201, {}); }
     m = req.url.match(/^\/api\/sessions\/([^/]+)\/chat\/stream$/);
     if (m) {
+      if (m[1] === 'ambiguous') return res.destroy(); // POST received; work may have started
       res.writeHead(200, { "content-type": "text/event-stream" });
       const send = (e, d) => res.write(`event: ${e}\ndata: ${JSON.stringify({ run_id: "run_abc", ...d })}\n\n`);
       send("run.started", {});
@@ -149,6 +150,7 @@ test("bridge /api/agent/*: status, chat SSE passthrough, run controls; key never
 
     const bad = await fetch(`${base}/api/agent/chat`, { method: "POST", headers: h, body: JSON.stringify({ session: "x y", message: "hi" }) });
     assert.equal(bad.status, 400);
+    assert.equal((await bad.json()).safeToFallback, true, "legacy session ID rejected before submission");
 
     // New session: bridge creates it, then streams the turn.
     const r = await fetch(`${base}/api/agent/chat`, { method: "POST", headers: h,
@@ -164,6 +166,12 @@ test("bridge /api/agent/*: status, chat SSE passthrough, run controls; key never
     const turn = a.calls.find(c => c.url === "/api/sessions/fresh-1/chat/stream");
     assert.deepEqual(JSON.parse(turn.body), { message: "hello", system_message: "ctx" });
     assert.equal(turn.auth, `Bearer ${KEY}`);
+
+    // A lost response after POST must not send the same task through the CLI.
+    const lost = await fetch(`${base}/api/agent/chat`, { method: 'POST', headers: h,
+      body: JSON.stringify({ session: 'ambiguous', message: 'once' }) });
+    assert.equal(lost.status, 502);
+    assert.equal((await lost.json()).safeToFallback, false);
 
     // Existing session isn't re-created.
     const before = a.calls.filter(c => c.url === "/api/sessions").length;
@@ -189,7 +197,9 @@ test("bridge /api/agent/chat reports agent_unreachable so the UI can fall back t
     const h = { "x-devtonic-token": TOKEN, "content-type": "application/json" };
     const r = await fetch(`http://127.0.0.1:${PORT}/api/agent/chat`, { method: "POST", headers: h, body: JSON.stringify({ session: "s", message: "hi" }) });
     assert.equal(r.status, 502);
-    assert.equal((await r.json()).code, "agent_unreachable");
+    const error = await r.json();
+    assert.equal(error.code, "agent_unreachable");
+    assert.equal(error.safeToFallback, true);
     const st = await (await fetch(`http://127.0.0.1:${PORT}/api/agent/status`, { headers: h })).json();
     assert.equal(st.available, false);
     assert.equal(st.reason, "unreachable");

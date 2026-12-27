@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { marked } from "marked";
+import Markdown from "../Markdown.jsx";
 import { loadMissionAsync, saveMissionAsync, bus } from "../store.js";
 
 export default function Notes() {
@@ -33,7 +33,7 @@ export default function Notes() {
         <button className={`tb-btn ${preview ? "active" : ""}`} onClick={() => setPreview(true)}>Preview</button>
       </div>
       {preview ? (
-        <div className="notes-preview" dangerouslySetInnerHTML={{ __html: marked.parse(mission.notes ?? "") }} />
+        <Markdown className="notes-preview" text={mission.notes} />
       ) : (
         <textarea className="notes-edit" value={mission.notes ?? ""} onChange={e => edit(e.target.value)} spellCheck={false} />
       )}

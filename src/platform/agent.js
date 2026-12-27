@@ -23,15 +23,15 @@ export async function agentStatus({ maxAgeMs = 15000, force = false } = {}) {
 /**
  * Run one chat turn. Resolves when the stream ends; calls onEvent for every
  * SSE event. Rejects with err.code = "agent_unreachable" | "agent_error" |
- * "bad_request" when the turn could not start (nothing was streamed yet), so
- * the caller can fall back to the CLI. Aborting `signal` stops the run.
+ * "bad_request" for a rejected request. Only safeToFallback=true
+ * proves the bridge did not submit the prompt to the upstream agent. Aborting `signal` stops the run.
  */
 export async function streamAgentChat({ session, message, instructions, model, provider, signal, onEvent }) {
   const r = await fetch("/api/agent/chat", { method: "POST", headers: headers(true), signal,
     body: JSON.stringify({ session, message, instructions, model, provider }) });
   if (!r.ok || !r.body) {
     const j = await r.json().catch(() => ({}));
-    throw Object.assign(new Error(j.error || `agent chat returned ${r.status}`), { code: j.code || "agent_error", status: r.status });
+    throw Object.assign(new Error(j.error || `agent chat returned ${r.status}`), { code: j.code || "agent_error", status: r.status, safeToFallback: j.safeToFallback === true });
   }
   const parser = createSSEParser(onEvent);
   const reader = r.body.getReader();
@@ -92,10 +92,10 @@ export async function restartAgentGateway() {
  * Pin the agent session's model (POST /api/sessions/{id}/model through the
  * bridge). Resolves {ok, runtime} or {ok:false, code, error}. Never throws.
  */
-export async function pinSessionModel(session, { model, provider } = {}) {
+export async function pinSessionModel(session, { model, provider } = {}, signal) {
   try {
     const r = await fetch(`/api/agent/sessions/${encodeURIComponent(session)}/model`, {
-      method: "POST", headers: headers(true), body: JSON.stringify({ model, ...(provider ? { provider } : {}) }) });
+      method: "POST", headers: headers(true), signal, body: JSON.stringify({ model, ...(provider ? { provider } : {}) }) });
     const j = await r.json().catch(() => ({}));
     return r.ok ? { ok: true, runtime: j.runtime || null } : { ok: false, code: j.code || "error", error: j.error || `HTTP ${r.status}` };
   } catch (e) {
@@ -149,4 +149,5 @@ export const deleteAgentSession = session => sendJson("DELETE", sessionPath(sess
 export const forkAgentSession = (session, { id, title } = {}) =>
   sendJson("POST", `${sessionPath(session)}/fork`, { ...(id ? { id } : {}), ...(title ? { title } : {}) });
 
+export const interruptChat = target => post('/api/chat-interrupt', target);
 export const stopRun = runId => post(`/api/agent/runs/${encodeURIComponent(runId)}/stop`, {});

@@ -12,8 +12,7 @@
   --ok: #34d399;
   --warn: #fbbf24;
   --red: #f87171;
-  --tb-grad: linear-gradient(135deg, #10141f 0%, #151b2c 55%, #182033 100%);
-  --code-bg: var(--code-bg);
+  --code-bg: #101116;
   --mono: "JetBrains Mono", "Fira Code", monospace;
 }
 
@@ -30,7 +29,6 @@
   --ok: #0d9668;
   --warn: #b45309;
   --red: #dc2626;
-  --tb-grad: linear-gradient(135deg, #f4f5f8 0%, #e9ecf2 55%, #e2e6ee 100%);
   --code-bg: #edeff5;
 }
 
@@ -47,53 +45,7 @@ body {
 ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
 
-/* ---------- toolbar ---------- */
-.toolbar {
-  display: flex; align-items: center; gap: 10px;
-  height: 50px; padding: 0 16px;
-  background: var(--tb-grad);
-  border-bottom: 1px solid var(--border);
-  position: relative;
-  -webkit-app-region: drag;
-  user-select: none;
-}
-.toolbar::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
-  background: linear-gradient(90deg, transparent, var(--accent2) 30%, var(--accent) 70%, transparent);
-  opacity: .65;
-}
-.brand-logo { height: 26px; width: 26px; -webkit-app-region: no-drag; }
-.brand-sub {
-  font-size: 10px; letter-spacing: .18em; text-transform: uppercase;
-  color: var(--dim); margin-left: -4px; margin-top: 6px;
-}
-.proj-dot { width: 7px; height: 7px; border-radius: 2px; background: var(--accent2); display: inline-block; }
-.tb-menu-wrap { position: relative; -webkit-app-region: no-drag; }
-.tb-menu {
-  position: absolute; right: 0; top: 34px; z-index: 100;
-  background: var(--panel); border: 1px solid var(--border2); border-radius: 10px;
-  padding: 6px; display: flex; flex-direction: column; gap: 2px; min-width: 170px;
-  box-shadow: 0 12px 32px rgba(0,0,0,.35);
-}
-.tb-menu-item {
-  text-align: left; padding: 7px 10px; border-radius: 7px; border: none;
-  background: transparent; color: var(--text); font-size: 12px; cursor: pointer;
-}
-.tb-menu-item:hover { background: var(--bg2); color: var(--accent); }
-.theme-toggle { font-size: 14px; width: 34px; }
-.toolbar button, .toolbar .proj { -webkit-app-region: no-drag; }
-.brand {
-  font-weight: 700; letter-spacing: .22em; font-size: 13px;
-  color: var(--text);
-}
-.proj {
-  display: flex; align-items: center; gap: 8px;
-  padding: 5px 12px; border-radius: 8px;
-  background: var(--panel); border: 1px solid var(--border2);
-  color: var(--text); font-size: 12px; cursor: pointer;
-  transition: border-color .15s;
-}
-.proj:hover { border-color: var(--accent); }
+/* ---------- shared buttons ---------- */
 .tb-btn {
   padding: 5px 11px; border-radius: 8px; border: 1px solid var(--border);
   background: transparent; color: var(--dim); font-size: 12px; cursor: pointer;
@@ -130,7 +82,6 @@ body {
 }
 .dock-tab-close-btn { color: var(--dim) !important; }
 .dock-divider { background: var(--bg) !important; }
-.dock-drop-indicator { background: rgba(85, 153, 255, .18) !important; border: 1px solid var(--accent) !important; }
 .dock-content { background: var(--panel) !important; }
 .dock-extra-content { color: var(--dim); }
 
@@ -155,10 +106,6 @@ body {
 .bubble p { margin: 6px 0; }
 .bubble ul, .bubble ol { margin: 6px 0; padding-left: 20px; }
 
-.chat-input-row {
-  display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--border);
-  background: var(--bg2);
-}
 .chat-input {
   flex: 1; resize: none; min-height: 40px; max-height: 140px;
   background: var(--panel); border: 1px solid var(--border2); border-radius: 10px;
@@ -777,15 +724,13 @@ webview { flex: 1; background: white; }
 .key-name { font-size: 12px; font-weight: 600; color: var(--text); min-width: 82px; }
 .key-desc { font-size: 10px; color: var(--dim); line-height: 1.4; }
 
-/* tasks panel */
+/* schedules panel */
 .task-row { background: var(--bg2); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; margin-bottom: 6px; }
 .task-row.live { border-color: rgba(255,170,60,.45); background: rgba(255,170,60,.04); }
-.task-row.live .task-cmd { margin-top: 4px; padding-left: 16px; }  /* wrap under head so it doesn't collide with buttons */
 .task-row.off { opacity: .58; }
 .task-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .task-name { font-weight: 600; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
 .task-meta { font-size: 10px; color: var(--dim); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task-cmd { font-family: var(--mono); font-size: 10px; color: var(--dim); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border2); flex-shrink: 0; }
 .task-dot.ok { background: var(--ok); }
 .task-dot.busy { background: var(--warn); animation: pulse 1s infinite; }
@@ -868,49 +813,6 @@ webview { flex: 1; background: white; }
 .proc-cmd { flex: 1; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .proc-confirm { display: flex; gap: 4px; }
 
-/* ---------- rc-dock drop indicators (retheme) ---------- */
-/* The default library ships white boxes with '>' chevrons — replace with
-   simple accent-colored slabs that show the target region. */
-.dock-layout > .dock-drop-indicator {
-  border: 1px solid var(--accent) !important;
-  background: rgba(85,153,255,.22) !important;
-  opacity: 1 !important;
-  border-radius: 6px !important;
-  box-shadow: 0 0 0 1px rgba(85,153,255,.35), 0 4px 20px rgba(85,153,255,.25) !important;
-}
-.dock-drop-layer .dock-drop-square {
-  background: var(--bg2) !important;
-  border: 1px solid var(--border2) !important;
-  border-radius: 6px !important;
-  color: transparent !important;  /* hide the '>' chevron */
-  transition: transform .12s ease-out, background .12s;
-}
-.dock-drop-layer .dock-drop-square:hover,
-.dock-drop-layer .dock-drop-square-dropping {
-  background: var(--accent) !important;
-  border-color: var(--accent) !important;
-  transform: scale(1.15);
-}
-.dock-drop-layer .dock-drop-square .dock-drop-square-box {
-  border: 1px solid var(--border2) !important;
-  border-radius: 3px !important;
-  margin: 4px !important;
-  width: calc(100% - 8px) !important;
-  height: calc(100% - 8px) !important;
-}
-.dock-drop-layer .dock-drop-square-dropping .dock-drop-square-box {
-  border-color: rgba(255,255,255,.9) !important;
-  background: rgba(255,255,255,.15) !important;
-}
-/* directional squares — draw a filled bar showing WHICH edge will host the tab */
-.dock-drop-layer .dock-drop-left .dock-drop-square-box { border-left-width: 3px !important; }
-.dock-drop-layer .dock-drop-right .dock-drop-square-box { border-right-width: 3px !important; }
-.dock-drop-layer .dock-drop-top .dock-drop-square-box { border-top-width: 3px !important; }
-.dock-drop-layer .dock-drop-bottom .dock-drop-square-box { border-bottom-width: 3px !important; }
-.dock-drop-layer .dock-drop-middle .dock-drop-square-box { background: rgba(85,153,255,.15) !important; }
-/* zap the chevron pseudo-element */
-.dock-drop-layer .dock-drop-square::before { content: '' !important; }
-
 /* git auth banner */
 .git-auth-banner {
   margin: 8px 12px; padding: 12px 14px; border-radius: 10px;
@@ -934,32 +836,6 @@ webview { flex: 1; background: white; }
   background: #0a0d14; border: 1px solid var(--border); border-radius: 6px;
   font-family: var(--mono); font-size: 10.5px; line-height: 1.5;
   color: #b0b8ce; white-space: pre-wrap; word-break: break-word;
-}
-
-/* bigger rc-dock drop zones so it's easy to hit */
-/* Center square = "add as tab" — make it a comfortable 180×72 slab (≈1.5× a tab). */
-.dock-drop-layer .dock-drop-square { width: 72px !important; height: 72px !important; }
-.dock-drop-layer .dock-drop-square.dock-drop-middle {
-  width: 180px !important; height: 72px !important;
-  left: calc(50% - 90px) !important; top: calc(50% - 36px) !important;
-}
-/* Directional edge squares */
-.dock-drop-layer .dock-drop-square.dock-drop-left  { left: calc(50% - 168px) !important; top: calc(50% - 36px) !important; }
-.dock-drop-layer .dock-drop-square.dock-drop-right { left: calc(50% + 96px)  !important; top: calc(50% - 36px) !important; }
-.dock-drop-layer .dock-drop-square.dock-drop-top    { top: calc(50% - 132px) !important; left: calc(50% - 36px) !important; width: 72px !important; height: 60px !important; }
-.dock-drop-layer .dock-drop-square.dock-drop-bottom { top: calc(50% + 72px)  !important; left: calc(50% - 36px) !important; width: 72px !important; height: 60px !important; }
-/* Deep drops (further out — split the surrounding panel instead of the tab pane) */
-.dock-drop-layer .dock-drop-square.dock-drop-left.dock-drop-deep  { left: calc(50% - 210px) !important; width: 36px !important; }
-.dock-drop-layer .dock-drop-square.dock-drop-right.dock-drop-deep { left: calc(50% + 174px) !important; width: 36px !important; }
-.dock-drop-layer .dock-drop-square.dock-drop-top.dock-drop-deep    { top: calc(50% - 174px) !important; height: 36px !important; }
-.dock-drop-layer .dock-drop-square.dock-drop-bottom.dock-drop-deep { top: calc(50% + 138px) !important; height: 36px !important; }
-
-/* When dragging a tab, make the tab-bar drop targets visible so users can
-   insert between tabs (rc-dock handles the actual reorder — we just make
-   the hit area more inviting with an accent underline on hover). */
-.dock-tabs.dock-drop-target { background: rgba(85,153,255,.05); }
-.dock-tab.dock-tab-drop-hover {
-  box-shadow: inset -2px 0 0 var(--accent) !important;
 }
 
 /* --- code editor (CodeMirror 6) --- */

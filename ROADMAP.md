@@ -24,7 +24,7 @@ Items are worked top-down by the autonomous improvement loop. When an item lands
   - [x] Convert the remaining sync callers (App worker reports + project open, `store.js` mission/legacy-migrate/scan helpers, Git's `gh` lookup); then remove sync XHR from the shim ([#16](https://github.com/devtonic0/devtonic-web/pull/16))
 
 ## Phase 3: Agent integration
-- [x] Structured streaming chat via devtonic-agent's API (replace log tailing): bridge `/api/agent/*` proxy (key stays server-side), SSE turn reducer, streamed replies, tool steps, in-chat approvals, run stop; CLI + log tail kept as fallback ([#19](https://github.com/devtonic0/devtonic-web/pull/19))
+- [x] Structured streaming chat via devtonic-agent's API (replace log tailing): bridge `/api/agent/*` proxy (key stays server-side), SSE turn reducer, streamed replies, tool steps, in-chat approvals, run stop; CLI retained as fallback ([#19](https://github.com/devtonic0/devtonic-web/pull/19))
   - [x] Show a one-click "enable the agent API" hint (generates `API_SERVER_KEY` into the agent's `.env`) when the badge says `cli` because the API is off; also explains restart / rejected-key states ([#20](https://github.com/devtonic0/devtonic-web/pull/20))
     - [x] Restart the agent gateway from the hint (`POST /api/agent/restart` runs the CLI's gateway restart via the bridge, then waits for the API) ([#21](https://github.com/devtonic0/devtonic-web/pull/21))
   - [x] Pin the session's model with `POST /api/sessions/{id}/model` when smart routing picks a different tier, instead of passing `model` per turn (gated on the agent's `session_model_lock` capability; per-turn fallback) ([#22](https://github.com/devtonic0/devtonic-web/pull/22))
@@ -32,6 +32,17 @@ Items are worked top-down by the autonomous improvement loop. When an item lands
   - [x] Session management from the picker: rename, pin/archive, delete (`PATCH`/`DELETE /api/sessions/{id}`) and fork (`POST /api/sessions/{id}/fork`) ([#24](https://github.com/devtonic0/devtonic-web/pull/24))
   - [x] Load older messages of a resumed session on scroll-up (offset paging) instead of only the latest 200 ([#25](https://github.com/devtonic0/devtonic-web/pull/25))
 - [x] First-run onboarding: detect missing agent and show install instructions (wizard with per-platform steps + broken `DEVTONIC_HERMES` detection, persistent banner after skip) ([#18](https://github.com/devtonic0/devtonic-web/pull/18))
+
+## Browser workspace parity
+- [x] Replace Tasks with live Agents: show the current prompt, reported plan steps, pending follow-ups and verified project workers. Keep cron controls in Schedules.
+- [x] Queue follow-ups, interrupt with a priority prompt, remove queued items and resume after a stop.
+- [x] Show public progress and live edits, collapse completed activity and review per-run Git patches from chat and Workers.
+- [x] Sidebar, searchable panels and projects, compact mode, light/dark theme and a lazy, cached dock with tab/pane drag, split, reorder, cancel, undo, reset and validated restore.
+- [x] Project/session drafts, immediate replies and scoped diffs; retain API session management and approvals. Read CLI `stream-json` on both resume and create, without tailing a shared log or replaying uncertain submissions.
+- [x] Route verified worker receipts and reports back to their originating chat after navigation or reload. Keep Web Notifications opt-in.
+- [x] Sanitize Markdown, restrict local host/origin and environment exposure, and cover real dock movement and both chat transports with isolated Chrome fixtures.
+- [ ] Gateway adapter: supply paired terminal events with a stable call ID and a complete dispatch receipt for reliable worker attribution on preview-only API streams. See [worker inbox](./ARCHITECTURE.md#worker-inbox-and-notifications).
+- [ ] Coordinate settings writes and worker notifications between concurrently open browser tabs.
 
 ## Phase 4: Distribution
 - [ ] `npx devtonic-web` publish (npm), including build-on-install or prebuilt `dist/`

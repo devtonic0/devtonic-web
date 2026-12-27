@@ -1,7 +1,7 @@
 // Bridge proxy for the agent's HTTP API (Hermes / devtonic-agent api_server).
 //
 // The Chat panel prefers a structured streaming turn over this API instead of
-// spawning the CLI and tailing ~/.hermes/logs/agent.log. The agent's API key
+// spawning the CLI in stream-json mode. The agent's API key
 // never reaches the browser: the bridge reads it from the environment or the
 // agent's .env and adds the bearer header itself. Everything here is pure or
 // takes an injected fetch, so it is tested against a fake agent server.
@@ -159,13 +159,15 @@ export async function agentStatus(cfg, { fetchImpl = fetch, timeoutMs = 1500 } =
 }
 
 /** Create the agent session if it doesn't exist yet. Returns {ok, created} or {ok:false, status, error}. */
-export async function ensureSession(cfg, sessionId, { fetchImpl = fetch } = {}) {
+export async function ensureSession(cfg, sessionId, { fetchImpl = fetch, signal } = {}) {
   const h = { ...authHeaders(cfg), "content-type": "application/json" };
   const id = encodeURIComponent(sessionId);
-  const got = await fetchImpl(`${cfg.url}/api/sessions/${id}`, { headers: h });
+  const got = await fetchImpl(`${cfg.url}/api/sessions/${id}`, { headers: h, signal });
+  signal?.throwIfAborted();
   if (got.ok) return { ok: true, created: false };
   if (got.status !== 404) return { ok: false, status: got.status, error: await errorText(got) };
-  const made = await fetchImpl(`${cfg.url}/api/sessions`, { method: "POST", headers: h, body: JSON.stringify({ id: sessionId }) });
+  const made = await fetchImpl(`${cfg.url}/api/sessions`, { method: "POST", headers: h, signal, body: JSON.stringify({ id: sessionId }) });
+  signal?.throwIfAborted();
   if (made.ok || made.status === 409) return { ok: true, created: made.ok };
   return { ok: false, status: made.status, error: await errorText(made) };
 }
@@ -211,16 +213,16 @@ export function modelPinBody(input) {
  * Resolves {ok, status, runtime} or {ok:false, status, code, error}; `code` is
  * "unsupported" for an agent without the endpoint (404/405).
  */
-export async function pinSessionModel(cfg, sessionId, body, { fetchImpl = fetch } = {}) {
+export async function pinSessionModel(cfg, sessionId, body, { fetchImpl = fetch, signal } = {}) {
   const unreachable = e => ({ ok: false, status: 502, code: "agent_unreachable", error: `agent API unreachable: ${e.message}` });
   let ensured;
-  try { ensured = await ensureSession(cfg, sessionId, { fetchImpl }); }
+  try { ensured = await ensureSession(cfg, sessionId, { fetchImpl, signal }); }
   catch (e) { return unreachable(e); }
   if (!ensured.ok) return { ok: false, status: 502, code: "agent_error", error: `agent session: ${ensured.error}` };
   let r;
   try {
     r = await fetchImpl(`${cfg.url}/api/sessions/${encodeURIComponent(sessionId)}/model`, {
-      method: "POST", headers: { ...authHeaders(cfg), "content-type": "application/json" }, body: JSON.stringify(body) });
+      method: "POST", signal, headers: { ...authHeaders(cfg), "content-type": "application/json" }, body: JSON.stringify(body) });
   } catch (e) { return unreachable(e); }
   const text = await r.text().catch(() => "");
   let j = {};
@@ -260,11 +262,17 @@ export function sessionSummary(s) {
   };
 }
 
+// Resuming a session must not bring back channels excluded from the live feed.
+function publicPart(part) {
+  return part && !part.private && !part.hidden && (!part.channel || ['commentary','public','final'].includes(part.channel));
+}
+
 /** Flatten an agent message's content (string or OpenAI-style parts) to text. */
 export function messageText(content) {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
-    return content.map(p => (typeof p === "string" ? p : p && typeof p.text === "string" ? p.text : "")).filter(Boolean).join("\n");
+    return content.filter(p => publicPart(p) && (!p.type || ['text','input_text','output_text'].includes(p.type)))
+      .map(p => typeof p === 'string' ? p : p.text).filter(text => typeof text === 'string' && text).join('\n');
   }
   return "";
 }
@@ -277,7 +285,7 @@ export function messageText(content) {
 export function transcriptMessages(rows) {
   const out = [];
   for (const m of Array.isArray(rows) ? rows : []) {
-    if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+    if (!publicPart(m) || (m.role !== "user" && m.role !== "assistant")) continue;
     const text = messageText(m.content).trim();
     if (!text) continue;
     const row = { role: m.role, text, timestamp: num(m.timestamp) };
@@ -428,6 +436,15 @@ export async function forkAgentSession(cfg, sessionId, body = {}, { fetchImpl = 
 
 const sendJson = (res, status, obj) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
 
+// Attach before session lookup: closing the page or stopping during preflight
+// must not start a late model change or submit a disconnected chat turn.
+function untilDisconnect(res) {
+  const ctl = new AbortController();
+  if (res.destroyed) ctl.abort();
+  else res.once("close", () => { if (!res.writableFinished) ctl.abort(); });
+  return ctl.signal;
+}
+
 /**
  * Handle /api/agent/* on the bridge. Returns false when the path isn't ours.
  *   GET  /api/agent/status
@@ -466,29 +483,30 @@ export async function handleAgentRoute(req, res, pathname, { getConfig = () => a
   if (pathname === "/api/agent/chat" && req.method === "POST") {
     let parsed;
     try { parsed = chatRequestBody(JSON.parse(await readBody(req))); } catch { parsed = { error: "invalid JSON" }; }
-    if (parsed.error) { sendJson(res, 400, { error: parsed.error, code: "bad_request" }); return true; }
-    if (cfg.disabled) { sendJson(res, 503, { error: "agent API disabled", code: "agent_unreachable" }); return true; }
+    if (parsed.error) { sendJson(res, 400, { error: parsed.error, code: "bad_request", safeToFallback: parsed.error === "invalid session id" }); return true; }
+    if (cfg.disabled) { sendJson(res, 503, { error: "agent API disabled", code: "agent_unreachable", safeToFallback: true }); return true; }
+    const signal = untilDisconnect(res);
     let ensured;
-    try { ensured = await ensureSession(cfg, parsed.session, { fetchImpl }); }
-    catch (e) { sendJson(res, 502, { error: `agent API unreachable: ${e.message}`, code: "agent_unreachable" }); return true; }
-    if (!ensured.ok) { sendJson(res, 502, { error: `agent session: ${ensured.error}`, code: "agent_error", status: ensured.status }); return true; }
-    const ctl = new AbortController();
-    // The browser going away (stop button aborting the fetch, tab closed) drops
-    // the upstream SSE, which makes the agent interrupt the run.
-    res.on("close", () => { if (!res.writableFinished) ctl.abort(); });
+    try { ensured = await ensureSession(cfg, parsed.session, { fetchImpl, signal }); }
+    catch (e) {
+      if (!signal.aborted) sendJson(res, 502, { error: `agent API unreachable: ${e.message}`, code: "agent_unreachable", safeToFallback: true });
+      return true;
+    }
+    if (signal.aborted) return true;
+    if (!ensured.ok) { sendJson(res, 502, { error: `agent session: ${ensured.error}`, code: "agent_error", safeToFallback: true, status: ensured.status }); return true; }
     let up;
     try {
       up = await fetchImpl(`${cfg.url}/api/sessions/${encodeURIComponent(parsed.session)}/chat/stream`, {
-        method: "POST", signal: ctl.signal,
+        method: "POST", signal,
         headers: { ...authHeaders(cfg), "content-type": "application/json", accept: "text/event-stream" },
         body: JSON.stringify(parsed.body),
       });
     } catch (e) {
-      if (!ctl.signal.aborted) sendJson(res, 502, { error: `agent API unreachable: ${e.message}`, code: "agent_unreachable" });
+      if (!signal.aborted) sendJson(res, 502, { error: `agent API unreachable: ${e.message}`, code: "agent_unreachable", safeToFallback: false });
       return true;
     }
     if (!up.ok || !up.body) {
-      sendJson(res, 502, { error: await errorText(up), code: "agent_error", status: up.status });
+      sendJson(res, 502, { error: await errorText(up), code: "agent_error", safeToFallback: false, status: up.status });
       return true;
     }
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive",
@@ -549,8 +567,9 @@ export async function handleAgentRoute(req, res, pathname, { getConfig = () => a
     try { parsed = modelPinBody(JSON.parse(await readBody(req) || "{}")); } catch { parsed = { error: "invalid JSON" }; }
     if (parsed.error) { sendJson(res, 400, { error: parsed.error, code: "bad_request" }); return true; }
     if (cfg.disabled) { sendJson(res, 503, { error: "agent API disabled", code: "agent_unreachable" }); return true; }
-    const { status, ...out } = await pinSessionModel(cfg, sessionId, parsed.body, { fetchImpl });
-    sendJson(res, status, out);
+    const signal = untilDisconnect(res);
+    const { status, ...out } = await pinSessionModel(cfg, sessionId, parsed.body, { fetchImpl, signal });
+    if (!signal.aborted) sendJson(res, status, out);
     return true;
   }
   const m = pathname.match(/^\/api\/agent\/runs\/([^/]+)\/(stop|approval)$/);

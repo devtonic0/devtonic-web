@@ -8,9 +8,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { findChrome, launchChrome, waitFor } from "./helpers/cdp.mjs";
 
 const PORT = 4791, TOKEN = "smoketoken";
@@ -20,15 +21,12 @@ const skip = !fs.existsSync(DIST_INDEX)
   ? "dist/ not built (run npm run build)"
   : !chrome && !process.env.CI ? "no Chrome/Chromium found (set DEVTONIC_CHROME)" : false;
 
-// Tab ids from src/App.jsx TABS, keyed by the title text rendered in rc-dock.
+// Include every panel, including those only available through the finder.
 const PANELS = [
-  "⚡ Hermes", "⚡ Tasks", "⚙ Workers", "◔ Usage", "🚀 Servers", "⚙ Processes",
-  "🌐 Map", "◎ Browser", "🏛 Architecture", "🧩 Features",
-  "▣ Progress", "❯ Terminal", "⎇ Git", "🗄 Database", "🗺 Flow", "✎ Notes",
-  "⌥ Code", "⚙ Config", "🔑 Secrets",
+  'Hermes', 'Agents', 'Schedules', 'Workers', 'Usage', 'Servers', 'Processes', 'Map', 'Browser',
+  'Architecture', 'Features', 'Progress', 'Terminal', 'Git', 'Git diff', 'Database', 'Flow',
+  'Notes', 'Code', 'Config', 'Secrets', 'Workspace', 'Settings', 'Help',
 ];
-// Not in the default layout; opened from the toolbar's "⊞ panels" menu.
-const MENU_PANELS = ["⇪ Workspace", "⚙ Settings", "? Help"];
 
 // Isolated HOME with a tiny project so panels have something to read and the
 // user's real settings/mission files are never touched.
@@ -37,7 +35,7 @@ function fixtureHome({ setupDone = true } = {}) {
   const proj = path.join(home, "demo-project");
   fs.mkdirSync(proj, { recursive: true });
   fs.writeFileSync(path.join(proj, "devtonic.config.json"), JSON.stringify({
-    notes: "# Demo", todos: [{ id: "t1", text: "ship", done: false }],
+    notes: '# Demo\n<script>throw Error("unsafe notes")</script> <img src=x onerror=alert(1)> [bad](javascript:alert(1))', todos: [{ id: "t1", text: "ship", done: false }],
     phases: [{ id: "p1", name: "Build", status: "active" }],
     features: [{ name: "Smoke", desc: "renders", status: "live", stack: ["node"] }],
   }, null, 2));
@@ -49,12 +47,13 @@ function fixtureHome({ setupDone = true } = {}) {
 }
 
 async function bootServer(home, extraEnv = {}) {
-  const env = { ...process.env, HOME: home, USERPROFILE: home, DEVTONIC_PORT: String(PORT), DEVTONIC_TOKEN: TOKEN, ...extraEnv };
+  const env = { PATH: process.env.PATH, TMPDIR: os.tmpdir(), HOME: home, USERPROFILE: home,
+    DEVTONIC_AGENT_API: '0', DEVTONIC_HERMES: path.join(home, 'no-such-agent'), DEVTONIC_PORT: String(PORT), DEVTONIC_TOKEN: TOKEN, ...extraEnv };
   const p = spawn(process.execPath, ["server/index.mjs"], { env, stdio: ["ignore", "pipe", "pipe"] });
   await new Promise((res, rej) => {
     p.stdout.on("data", d => String(d).includes("running") && res());
     p.on("error", rej);
-    setTimeout(() => rej(new Error("bridge boot timeout")), 8000);
+    setTimeout(() => rej(new Error("bridge boot timeout")), 8000).unref();
   });
   return p;
 }
@@ -87,43 +86,35 @@ test("ui smoke: every panel renders without console errors", { skip, timeout: 12
     await send("Page.enable");
     await send("Page.navigate", { url: `http://127.0.0.1:${PORT}/?token=${TOKEN}` });
 
-    await waitFor(() => evaluate(`!!document.querySelector(".toolbar") && document.querySelectorAll(".dock-tab").length > 0`),
+    await waitFor(() => evaluate(`!!document.querySelector(".rail") && document.querySelectorAll(".dock-tab").length > 0`),
       { label: "app shell", timeout: 20000 });
-    assert.match(await evaluate(`document.querySelector(".proj")?.textContent ?? ""`), /demo-project/,
+    assert.match(await evaluate(`document.querySelector(".project-switch")?.textContent ?? ""`), /demo-project/,
       "project from the fixture settings is open");
 
-    // rc-dock only mounts a tab's content once it is activated, so click each
-    // tab and check the active pane in that group has rendered something.
-    const activate = title => evaluate(`(() => {
-      const tab = [...document.querySelectorAll(".dock-tab")].find(t => t.textContent.trim() === ${JSON.stringify(title)});
-      if (!tab) return "missing";
-      (tab.querySelector(".dock-tab-btn") ?? tab).click();
-      return "ok";
-    })()`);
-    const rendered = title => evaluate(`(() => {
-      const tab = [...document.querySelectorAll(".dock-tab")].find(t => t.textContent.trim() === ${JSON.stringify(title)});
-      if (!tab || !tab.classList.contains("dock-tab-active")) return false;
-      const pane = tab.closest(".dock-panel")?.querySelector(".dock-tabpane-active");
-      return !!pane && pane.childElementCount > 0 && pane.getBoundingClientRect().height > 0;
-    })()`);
-
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.dock-tab .panel-label')].map(t => t.textContent)`),
+      ['Hermes', 'Code', 'Terminal', 'Git']);
     for (const title of PANELS) {
-      assert.equal(await activate(title), "ok", `tab "${title}" is in the default layout`);
-      await waitFor(() => rendered(title), { label: `panel "${title}" to render` });
-    }
-    for (const title of MENU_PANELS) {
+      await evaluate(`document.querySelector('.rail .find').click()`);
+      await waitFor(() => evaluate(`!!document.querySelector('.finder[open] [role=option]')`), { label: 'panel finder' });
       const opened = await evaluate(`(() => {
-        const btn = [...document.querySelectorAll(".tb-btn")].find(b => b.textContent.includes("panels"));
-        btn.click();
-        return true;
+        const item = [...document.querySelectorAll('.matches button')].find(t => t.textContent.trim() === ${JSON.stringify(title)});
+        item?.click(); return !!item;
       })()`);
-      assert.ok(opened);
-      await waitFor(() => evaluate(`!!document.querySelector(".tb-menu")`), { label: "panels menu" });
-      await evaluate(`[...document.querySelectorAll(".tb-menu-item")].find(b => b.textContent.trim() === ${JSON.stringify(title)}).click()`);
-      await waitFor(() => rendered(title), { label: `panel "${title}" to render from the menu` });
+      assert.ok(opened, `finder offers ${title}`);
+      await waitFor(() => evaluate(`(() => {
+        const tab = [...document.querySelectorAll('.dock-tab-active .panel-label')].find(t => t.textContent === ${JSON.stringify(title)});
+        const pane = tab?.closest('.dock-panel')?.querySelector('.dock-tabpane-active');
+        return !!pane?.querySelector('.panel-body') && pane.getBoundingClientRect().height > 0;
+      })()`), { label: `panel "${title}" to render` });
+      if (title === 'Notes') {
+        await waitFor(() => evaluate(`!!document.querySelector('.notes-edit')`), { label: 'notes loaded' });
+        await evaluate(`document.querySelector('.notes-toolbar button:last-child').click()`);
+        await waitFor(() => evaluate(`document.querySelector('.notes-preview h1')?.textContent==='Demo'`), { label: 'markdown preview' });
+        assert.equal(await evaluate(`document.querySelectorAll('.notes-preview :is(script,img,a[href])').length`), 0);
+      }
     }
 
-    // Let polling panels (Tasks, Usage, Workers, worker-report poller) tick.
+    // Let polling panels (Schedules, Usage, Workers, worker-report poller) tick.
     await new Promise(r => setTimeout(r, 4500));
     const real = errors.filter(e => !ignorable(e));
     assert.deepEqual(real, [], `console errors:\n${real.join("\n")}`);
@@ -179,4 +170,437 @@ test("ui smoke: first-run onboarding when the agent is missing", { skip, timeout
     srv.kill();
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+// The real bridge, rc-dock pointer events and a local, deterministic Hermes.
+test('workspace: move a running turn, restore drafts, route worker after reload and sanitize Markdown', { skip, timeout: 90000 }, async t => {
+  const home = fixtureHome();
+  const root = path.join(home, 'demo-project');
+  const other = path.join(home, 'another-project');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other,'devtonic.config.json'), '{}');
+  const settings = path.join(home, '.hermes-mission-control.json');
+  fs.writeFileSync(settings,JSON.stringify({setupDone:true,lastProject:root,recentProjects:[root,other],
+    chatSessionsByProject:{[root]:['Original','Other'],[other]:['Original']}}));
+  const git = (...args) => execFileSync('git', ['-C',root,'-c','user.name=Test','-c','user.email=test@example.org',...args]);
+  git('init','-q');
+  fs.writeFileSync(path.join(root,'color.js'),'original\n');
+  git('add','color.js'); git('commit','-qm','fixture');
+  const worker = path.join(home,'.hermes','fix-workers','QA-JOB');
+  fs.mkdirSync(worker,{recursive:true});
+  const cli = path.join(home,'hermes');
+  fs.writeFileSync(cli,`#!/usr/bin/env node
+const fs = require('fs');
+const args=process.argv.slice(2), dir=${JSON.stringify(worker)};
+const emit = event => console.log(JSON.stringify(event));
+if (!args.includes('stream-json') || process.env.DEVTONIC_TOKEN || process.cwd()!==${JSON.stringify(root)}) process.exit(1);
+if (!args.includes('--create-if-missing')) {
+  emit({type:'result',exit_code:1,error:"No session found matching '"+args.at(-1)+"'."});
+  process.exit(1);
+}
+const prompt = process.argv[process.argv.indexOf('-q')+1];
+const token = prompt.endsWith('Add inline validation to the signup form') ? 'queue-test-wait'
+  : prompt.endsWith('Check the form on mobile') ? 'queue-test-later'
+  : prompt.endsWith('Check keyboard navigation first') ? 'queue-test-first'
+  : prompt.match(/queue-test-[a-z]+$/)?.[0];
+if (token) {
+  fs.appendFileSync(dir+'/turns',token+'\\n');
+  if (token.endsWith('wait')) {
+    process.on('SIGINT', () => setTimeout(() => {
+      fs.appendFileSync(dir+'/turns','stopped\\n'); process.exit(130);
+    },250));
+    emit({type:'tool_use',name:'todo_list',tool_call_id:'plan'});
+    emit({type:'tool_result',name:'todo_list',tool_call_id:'plan',output:JSON.stringify({todos:[
+      {id:'a',status:'completed',content:'Trace form submission'},
+      {id:'b',status:'in_progress',content:'Update input validation'},
+      {id:'c',status:'pending',content:'Run regression tests'},
+    ]})});
+    emit({type:'tool_use',name:'read_file',tool_call_id:'queue',input:{path:'src/Form.jsx'}});
+    setTimeout(()=>process.exit(1),20000);
+  } else {
+    emit({type:'result',exit_code:0,text:'Finished '+token});
+  }
+  return;
+}
+fs.writeFileSync(dir+'/worker.pid',String(process.ppid));
+fs.writeFileSync(dir+'/started','123');
+fs.writeFileSync(dir+'/state','running');
+emit({type:'text',text:'I’ll update the theme.'});
+emit({type:'tool_use',name:'patch',tool_call_id:'color',input:{path:'color.js'}});
+fs.writeFileSync('color.js','blueFixtureLine\\n');
+emit({type:'tool_result',name:'patch',tool_call_id:'color',output:'{"success":true}'});
+emit({type:'tool_use',name:'terminal',tool_call_id:'call',input:{command:'dispatch-fix.sh QA-JOB . private.md'}});
+emit({type:'tool_result',name:'terminal',tool_call_id:'call',output:JSON.stringify({exit_code:0,output:'DISPATCHED QA-JOB pid='+process.ppid+' state='+dir})});
+console.error('private diagnostic');
+emit({type:'text', text:'private delta'});
+const timer = setInterval(() => {
+  if (!fs.existsSync(dir+'/finish')) return;
+  clearInterval(timer);
+  const text = 'Ready – café [Details](https://example.org/fixture) <img src=x onerror=alert(1)> [bad](javascript:alert(1))';
+  const data=Buffer.from(JSON.stringify({type:'result',exit_code:0,text})+'\\n');
+  const split=data.indexOf(Buffer.from('é'))+1;
+  process.stdout.write(data.subarray(0,split));
+  setTimeout(()=>process.stdout.write(data.subarray(split)),50);
+  setTimeout(()=>process.exit(0),15000);
+},50);
+setTimeout(()=>process.exit(1),30000).unref();
+`,{mode:0o700});
+  const srv=await bootServer(home,{DEVTONIC_HERMES:cli});
+  t.after(() => {srv.kill();fs.rmSync(home,{recursive:true,force:true});});
+  const browser=await launchChrome(chrome,{width:1440,height:900});
+  t.after(browser.close);
+  const { send, on, evaluate:js }=browser;
+  const errors=[];
+  on('Runtime.exceptionThrown',p => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
+  on('Runtime.consoleAPICalled',p => {if (p.type==='error') errors.push(p.args.map(a=>a.value ?? a.description).join(' '));});
+  await send('Runtime.enable'); await send('Page.enable');
+  const wait = ms => new Promise(resolve=>setTimeout(resolve,ms));
+  const until = (expr,label,timeout=6000)=>waitFor(()=>js(expr),{label,timeout,interval:80});
+  const select = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const click = async selector => { await js(`${select(selector)}.click()`); await wait(100); };
+  const find = async (name, project=false) => {
+    if (project) await click('.project-switch');
+    else await send('Input.dispatchKeyEvent',{type:'keyDown',key:'k',code:'KeyK',modifiers:2});
+    await until(`document.activeElement.matches('.finder input')`,'finder autofocus');
+    await send('Input.insertText',{text:name}); await wait(60);
+    await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await wait(250);
+  };
+  const choose = async value => {
+    await js(`(() => { const s=document.querySelector('.session-select');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+    await wait(120);
+  };
+  const point = (selector,x=.5,y=.5)=>js(`(() => {const r=${select(selector)}.getBoundingClientRect();return {x:r.x+r.width*${x},y:r.y+r.height*${y}}})()`);
+  const tab = name => `.workbench .dock-tab:has([aria-controls$="-panel-${name}"])`;
+  const pane = name => `.dock-panel:has(#${name})`;
+  const drag = async (from,to,x,y,cancel=false) => {
+    const a=await point(from),b=await point(to,x,y);
+    const mouse = (type,pt,buttons)=>send('Input.dispatchMouseEvent',{type,...pt,buttons,button:'left',clickCount:1});
+    await mouse('mousePressed',a,1);
+    for (let i=1;i<=18;i++) {
+      await mouse('mouseMoved',{x:a.x+(b.x-a.x)*i/18,y:a.y+(b.y-a.y)*i/18},1);
+      await wait(20);
+    }
+    await until(`document.querySelector('.dock-drop-indicator')?.getBoundingClientRect().width>0`,'visible drop preview');
+    if (cancel) await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await mouse('mouseReleased',b,0);
+    await wait(250);
+  };
+  const groups = ()=>js(`Array.from(document.querySelectorAll('.workbench .dock-panel:not(.dock-mbox-hide .dock-panel)'),p=>Array.from(p.querySelectorAll('.dock-tab .panel-label'),e=>e.textContent).join(','))`);
+  const chat = `document.querySelector('.chat-scroll').innerText`;
+  const draft = ()=>js(`document.querySelector('.chat-input').value`);
+  const type = async text=>{await js(`document.querySelector('.chat-input').focus()`);await send('Input.insertText',{text});};
+  const load = async first => {
+    if (first) await send('Page.navigate',{url:`http://127.0.0.1:${PORT}/?token=${TOKEN}`});
+    else await send('Page.reload');
+    await wait(350);
+    await until(`!!document.querySelector('.composer textarea') && !document.querySelector('#devtonic-splash')`,'workspace loaded');
+    assert.equal(await js(`location.search`),'');
+  };
+  await load(true);
+  const split=['Hermes','Code,Terminal,Git'];
+  assert.deepEqual(await groups(),split);
+  assert.equal(await js(`!!document.querySelector('.term-input')`),false);
+  await click('.editor-start button');
+  assert.ok(await js(`document.activeElement.matches('.tree-search input')`));
+  await type('Start the test worker'); await click('.composer .send-btn');
+  await until(`${chat}.includes('QA-JOB')`,'confirmed dispatch before final result');
+  await until(`document.querySelector('.activity-body')?.textContent.includes('update the theme')`, 'live commentary');
+  await until(`document.querySelector('.live-patch')?.textContent.includes('blueFixtureLine')`, 'live edit preview');
+  await click('[data-panel=tasks]');
+  await until(`!!document.querySelector('.agent-worker') && !!document.querySelector('.agent-turn .scanning')`, 'turn and worker without a plan');
+  assert.equal(await js(`!!document.querySelector('.agents-panel [role=progressbar]')`), false);
+  assert.doesNotMatch(await js(`document.querySelector('.agents-panel').innerText`), /blueFixtureLine|dispatch-fix|private.md/);
+  await click(`${tab('tasks')} .dock-tab-close-btn`);
+  assert.equal(await js(`getComputedStyle(document.querySelector('.worker-link')).opacity`), '1');
+  assert.ok(await js(`document.querySelector('.project-switch').disabled && document.querySelector('.session-select').disabled`));
+  await type('Keep this draft');
+  await drag(tab('chat'),pane('code'),.52,.52);
+  assert.deepEqual(await groups(),['Code,Terminal,Git,Hermes']);
+  assert.equal(await draft(),'Keep this draft');
+  assert.ok(await js(`!!document.querySelector('.stop-turn')`));
+  await click('[data-panel=code]');
+  fs.writeFileSync(path.join(worker,'finish'),'');
+  await until(`!document.querySelector('.stop-turn')`,'reply before process closes');
+  await click('[data-panel=chat]');
+  assert.match(await js(chat),/Ready – café/);
+  assert.doesNotMatch(await js(chat),/private|DISPATCHED|tool_result/);
+  assert.equal(await js(`document.querySelectorAll('.msg img, .msg [onerror], .msg a[href^="javascript:"]').length`),0);
+  assert.deepEqual(await js(`(() => {const a=document.querySelector('.msg.hermes a');return [a.href,a.target,a.rel]})()`),['https://example.org/fixture','_blank','noopener noreferrer']);
+  await click('[title="Undo layout change"]'); assert.deepEqual(await groups(),split);
+  await drag(tab('terminal'),tab('code'),.25,.5);
+  assert.deepEqual(await groups(),['Hermes','Terminal,Code,Git']);
+  await drag('[data-panel=notes]',pane('code'),.5,.93);
+  assert.deepEqual(await groups(),['Hermes','Terminal,Code,Git','Notes']);
+  await drag('[data-panel=notes]',pane('chat'),.5,.5,true);
+  assert.deepEqual(await groups(),['Hermes','Terminal,Code,Git','Notes']);
+  await drag('[data-panel=notes]',pane('chat'),.5,.5);
+  const moved=['Hermes,Notes','Terminal,Code,Git'];
+  assert.deepEqual(await groups(),moved);
+  await click('[data-panel=chat]'); await click('[title="New chat"]');
+  assert.equal(await draft(),''); await choose('Original'); assert.equal(await draft(),'Keep this draft');
+  await find('another-project',true);
+  assert.equal(await draft(),'');await type('different draft');
+  assert.equal(await js(`!!document.querySelector('[data-panel=tasks] .agent-indicator')`),false);
+  await find('demo-project',true);assert.equal(await draft(),'Keep this draft');
+  await choose('Other'); await load(false);
+  assert.deepEqual(await groups(),moved);
+  assert.doesNotMatch(await js(chat),/QA-JOB/);
+  fs.writeFileSync(path.join(root,'job.js'),'workerFixtureLine\n');
+  fs.writeFileSync(path.join(root,'job2.js'),'secondWorkerFile\n' + 'line\n'.repeat(350));
+
+  await click('[data-panel=tasks]');
+  await until(`document.querySelector('.agent-worker')?.textContent.includes('QA-JOB')`, 'project worker in Agents');
+  await click('.agent-worker');
+  await click(`${tab('tasks')} .dock-tab-close-btn`);
+  await until(`document.querySelector('.worker-detail .live-patch')?.textContent.includes('secondWorkerFile')`, 'live worker changes');
+  await click(`${tab('workers')} .dock-tab-close-btn`);
+  git('add','job.js','job2.js'); git('commit','-qm','worker');
+  fs.writeFileSync(path.join(worker,'state'),'done rc=0');
+  fs.writeFileSync(path.join(worker,'report.json'),JSON.stringify({fix_id:'QA-JOB',rc:0,ok:true,summary:'Worker checks passed.',workdir:root,started_at:123,duration_s:9}));
+  await load(false);
+  await waitFor(()=>fs.readFileSync(settings,'utf8').includes('Worker checks passed.'),{label:'background delivery'});
+  assert.doesNotMatch(await js(chat),/Worker checks passed/);
+  await choose('Original');
+  assert.equal((await js(chat)).match(/Worker checks passed/g)?.length,1);
+  await drag(`${pane('chat')} .pane-grip`,pane('code'),.93,.5);
+  assert.deepEqual(await groups(),[...moved].reverse());
+  await click('[title="Undo layout change"]');
+  await click(`${pane('chat')} [title="Maximize pane"]`);
+  await until(`!!document.querySelector('.dock-mbox-show [title="Restore pane"]')`,'chat maximized');
+  await find('Code');
+  await until(`!document.querySelector('.dock-mbox-show')`,'navigation restores pane');
+  assert.ok(await js(`(() => { const r=document.querySelector('#code.dock-tabpane-active').getBoundingClientRect(); return r.width>0 && r.left>=0 && r.right<=innerWidth; })()`));
+  await find('Reset workspace'); assert.deepEqual(await groups(),['Hermes','Code,Terminal,Git,Notes']);
+  await click('[title="Undo layout change"]'); assert.deepEqual(await groups(),moved);
+  await click('.worker-link');
+  await until(`document.querySelector('.worker-detail-head b')?.innerText==='QA-JOB'`,'worker details');
+  await until(`!!document.querySelector('.worker-detail-head .worker-badge.ok')`, 'finished worker status');
+  await click('[title="Switch to light theme"]'); await click('[title="Collapse sidebar"]');
+  await load(false);
+  assert.ok(await js(`document.documentElement.dataset.theme==='light' && !!document.querySelector('.rail.compact')`));
+  await drag(tab('notes'),pane('code'),.5,.16,true);
+  assert.deepEqual(await groups(), ['Hermes,Notes','Terminal,Code,Git,Workers']);
+  assert.equal(await js(`document.querySelectorAll('.dock-fbox .dock-panel').length`),0);
+  await until(`!!document.querySelector('.worker-message.finished .open-review')`, 'worker diff in chat');
+  assert.equal(await js(`document.querySelector('.msg.hermes .activity-head').getAttribute('aria-expanded')`),'false');
+  await click('.msg.hermes .activity-head');
+  assert.ok(await js(`document.querySelector('.msg.hermes .activity-body').innerText.includes('update the theme')`));
+  await click('.msg.hermes .activity-head');
+  assert.equal(await js(`document.querySelector('.msg.hermes .diff-toggle').getAttribute('aria-expanded')`),'false');
+  await click('.msg.hermes .diff-toggle');
+  await until(`document.querySelector('.msg.hermes .diff-list')?.innerText.includes('color.js')`, 'expand file summary');
+  await click('.msg.hermes .open-review');
+  await until(`document.querySelector('#review.dock-tabpane-active')?.innerText.includes('blueFixtureLine')`, 'restore exact foreground hunks');
+  assert.doesNotMatch(await js(`document.querySelector('#review').innerText`), /workerFixtureLine/);
+  await click('.worker-message.finished .open-review');
+  await until(`document.querySelector('#review')?.innerText.includes('workerFixtureLine')`, 'review the worker commit');
+  assert.equal(await js(`document.querySelectorAll('#review .review-file').length`),2);
+  await click('#review .review-file:last-child');
+  await until(`document.querySelector('#review .review-patch')?.textContent.includes('secondWorkerFile')`,'select second file');
+  await click('#review .review-patch .patch-more');
+  assert.ok(await js(`document.querySelectorAll('#review .review-patch .added').length === 351`));
+  assert.equal(await js(`document.querySelectorAll('#review').length`),1);
+  assert.doesNotMatch(fs.readFileSync(settings,'utf8'),/blueFixtureLine|secondWorkerFile/);
+  await click('.worker-message.finished .worker-link');
+  await until(`!!document.querySelector('.worker-report .open-review')`, 'reselect the finished worker after reload');
+  await click('.worker-report .open-review');
+  await until(`document.querySelector('#review.dock-tabpane-active')?.innerText.includes('workerFixtureLine')`, 'open from Workers detail');
+
+  await click('[data-panel=chat]');
+  await click('[title="New chat"]');
+  const turns = () => fs.readFileSync(path.join(worker,'turns'),'utf8').trim().split('\n');
+  const queueType = async text => {
+    await js(`document.querySelector('.chat-input').focus()`);
+    await send('Input.insertText',{text});
+    await until(`document.querySelector('.chat-input').value === ${JSON.stringify(text)}`, 'new draft');
+  };
+  const holdTurn = async () => {
+    await queueType('Add inline validation to the signup form'); await click('.composer .send-btn');
+    await until(`document.querySelector('.activity-body')?.textContent.includes('Read')`, 'waiting turn');
+  };
+  await holdTurn();
+  await queueType('Check the form on mobile');
+  await js(`document.querySelector('.chat-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))`);
+  await until(`document.querySelector('.queue-row')?.textContent.includes('Check the form on mobile')`, 'queued via Enter');
+  await queueType('queue-test-drop'); await click('.queue-add');
+  await click('.queue-row:last-child button');
+  assert.deepEqual(turns(), ['queue-test-wait']);
+  await queueType('Check keyboard navigation first');
+  await click('[data-panel=tasks]');
+  await until(`document.querySelector('.agent-turn')?.innerText.includes('Update input validation')`, 'open live plan mid-run');
+  const agents = () => js(`document.querySelector('.agents-panel').innerText`);
+  assert.match(await agents(), /Add inline validation to the signup form/);
+  assert.match(await agents(), /1 of 3/);
+  assert.match(await agents(), /Check the form on mobile/);
+  assert.doesNotMatch(await agents(), /Check keyboard navigation first|queue-test-drop|QA-JOB/);
+  assert.equal(await js(`document.querySelector('.agents-panel [role=progressbar]').getAttribute('aria-valuenow')`),'1');
+  assert.ok(await js(`['.agent-steps .in_progress svg','.agent-steps .pending svg','.agent-dots i'].every(selector =>
+    document.querySelector('.agents-panel').querySelector(selector).getAnimations().length > 0) || matchMedia('(prefers-reduced-motion: reduce)').matches`));
+  await until(`document.querySelector('.agent-turn .agent-elapsed')?.textContent !== '00:00'`, 'live elapsed clock');
+  if (process.env.DEVTONIC_TEST_IMAGES) {
+    const { data } = await send('Page.captureScreenshot', { format:'png' });
+    fs.writeFileSync(path.join(process.env.DEVTONIC_TEST_IMAGES, 'agents-web.png'), Buffer.from(data, 'base64'));
+  }
+  await click('.agent-chat');
+  await click('.queue-interrupt');
+  await queueType('unsent draft');
+  await until(`document.querySelector('.chat-scroll').innerText.includes('Finished queue-test-later')`, 'interrupt then drain');
+  assert.deepEqual(turns(), ['queue-test-wait','stopped','queue-test-first','queue-test-later']);
+  assert.equal(await js(`document.querySelector('.chat-input').value`),'unsent draft');
+  await click('[title="New chat"]');
+  await holdTurn();
+  await queueType('queue-test-resumed'); await click('.queue-add'); await click('.stop-turn');
+  await until(`!!document.querySelector('.queue-resume:enabled')`, 'manual stop holds remaining queue');
+  assert.equal(turns().at(-1),'stopped');
+  await click('[data-panel=tasks]');
+  assert.match(await agents(), /Paused/);
+  assert.equal(await js(`document.querySelector('.agent-queue').getAnimations({subtree:true}).length`),0);
+  assert.match(await agents(), /queue-test-resumed/);
+  assert.doesNotMatch(await agents(), /Update input validation/);
+  await click('.agent-chat');
+  await click('.queue-resume');
+  await until(`document.querySelector('.chat-scroll').innerText.includes('Finished queue-test-resumed')`, 'resume after manual stop');
+  assert.equal(turns().at(-1),'queue-test-resumed');
+  await click('[data-panel=tasks]');
+  await until(`document.querySelector('.agents-panel')?.innerText.includes('No agents running')`, 'finished runs leave Agents');
+  assert.equal(await js(`!!document.querySelector('[data-panel=tasks] .agent-indicator')`),false);
+  await click('.agent-schedules');
+  await until(`!!document.querySelector(${JSON.stringify(tab('schedules'))})`, 'schedules still available');
+  await click(`${tab('schedules')} .dock-tab-close-btn`);
+  await click(`${tab('tasks')} .dock-tab-close-btn`);
+  await click('[data-panel=chat]');
+
+  await find('another-project',true);
+  await until(`!document.querySelector('#review')?.innerText.includes('workerFixtureLine')`, 'clear the previous project review');
+  assert.doesNotMatch(await js(`document.querySelector('.chat-scroll').innerText`),/workerFixtureLine|QA-JOB/);
+  assert.deepEqual(errors,[]);
+});
+
+// Exercise the web-specific path after the desktop workspace port. No live
+// gateway, keys or third-party services: the only listener is on loopback.
+test('workspace: resume an API session, approve one step, and handle a names-only request', { skip, timeout: 45000 }, async t => {
+  const home = fixtureHome();
+  const session = { id: 'saved', title: 'Saved conversation', message_count: 1 };
+  const key = 'fixture-agent-key';
+  const submitted = [], approvals = [];
+  let complete, stops = 0;
+  const gateway = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const reply = data => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)); };
+    if (url.pathname === '/health') return reply({ version: 'test' });
+    if (req.headers.authorization !== `Bearer ${key}`) { res.writeHead(401); return res.end(); }
+    if (url.pathname === '/v1/capabilities') return reply({ features: { session_chat_streaming: true } });
+    if (url.pathname === '/api/sessions') return reply({ data: [session] });
+    if (url.pathname === '/api/sessions/saved') return reply(session);
+    if (url.pathname === '/api/sessions/saved/messages') return reply({ data: [
+      { role: 'assistant', content: 'Earlier answer\nAPI_KEY=fake-old-value' },
+      { role: 'tool', content: 'private tool input' },
+    ] });
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    if (url.pathname === '/api/sessions/saved/chat/stream') {
+      submitted.push(JSON.parse(body));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const emit = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      if (submitted.length > 1) {
+        const { message } = submitted.at(-1);
+        emit('run.started', { run_id: 'run' + submitted.length });
+        if (message === 'Wait here') {
+          complete = () => { emit('run.cancelled', {}); emit('done', {}); res.end(); };
+          return;
+        }
+        if (message === 'Disconnect') { res.end(); return; }
+        emit('assistant.completed', { content: 'Answer: ' + message });
+        emit('run.completed', {}); emit('done', {}); res.end(); return;
+      }
+      emit('run.started', { run_id: 'run1' });
+      emit('assistant.commentary', { text: 'Verifying the local setup.' });
+      emit('tool.progress', { tool_name: '_thinking', delta: 'private-hidden-event' });
+      emit('assistant.delta', { channel:'analysis', delta:'private-hidden-event' });
+      emit('assistant.delta', { delta: 'Checking…' });
+      emit('approval.request', { request_id: 'approve1', command: 'echo private-approval-command', choices: ['once', 'deny'] });
+      complete = () => {
+        emit('approval.responded', {});
+        emit('tool.started', { tool_name: 'terminal', preview: 'private tool input' });
+        emit('tool.completed', { tool_name: 'terminal', preview: 'private tool output' });
+        emit('devtonic_secret_request', { names: ['QA_FIXTURE_KEY', 'HOME'] });
+        emit('assistant.completed', { content: 'All done.\nAPI_KEY=fake-new-value' });
+        emit('run.completed', {});
+        emit('done', {});
+        res.end();
+      };
+      return;
+    }
+    if (url.pathname === '/v1/runs/run2/stop') { stops++; return reply({ status:'stopping' }); }
+    if (url.pathname === '/v1/runs/run1/approval') {
+      approvals.push(JSON.parse(body)); reply({ ok: true }); complete(); return;
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve));
+  t.after(() => { gateway.closeAllConnections(); gateway.close(); });
+  const srv = await bootServer(home, { DEVTONIC_AGENT_API: '1', DEVTONIC_AGENT_KEY: key,
+    DEVTONIC_AGENT_URL: `http://127.0.0.1:${gateway.address().port}` });
+  t.after(() => { srv.kill(); fs.rmSync(home, { recursive: true, force: true }); });
+  const browser = await launchChrome(chrome);
+  t.after(browser.close);
+  const { send, on, evaluate: js } = browser;
+  const errors = [];
+  on('Runtime.exceptionThrown', p => errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
+  await send('Runtime.enable'); await send('Page.enable');
+  await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?token=${TOKEN}` });
+  const until = (expr, label) => waitFor(() => js(expr), { label, timeout: 6500 });
+  await until(`!!document.querySelector('.chat-transport.api')`, 'API transport');
+  await js(`(() => { const s=document.querySelector('.session-select'); s.value='__resume__'; s.dispatchEvent(new Event('change',{bubbles:true})); })()`);
+  await until(`document.querySelector('.as-main')?.innerText.includes('Saved conversation')`, 'remote session');
+  await js(`document.querySelector('.as-main').click()`);
+  await until(`document.querySelector('.chat-scroll').innerText.includes('Earlier answer')`, 'resumed transcript');
+  await js(`document.querySelector('.chat-input').focus()`);
+  await send('Input.insertText', { text: 'Run fixture' });
+  await until(`!!document.querySelector('.composer .send-btn:enabled')`, 'ready');
+  await js(`document.querySelector('.composer .send-btn').click()`);
+  await until(`!!document.querySelector('.approval-actions button')`, 'approval');
+  assert.match(await js(`document.querySelector('.streaming').innerText`), /Checking/);
+  assert.match(await js(`document.querySelector('.approval-cmd').innerText`), /private-approval-command/);
+  assert.match(await js(`document.querySelector('.activity-body').textContent`), /Verifying the local setup/);
+  assert.doesNotMatch(await js(`document.querySelector('.chat-scroll').textContent`),/private-hidden-event/);
+  const submitPrompt = async (text, priority = false) => {
+    await js(`document.querySelector('.chat-input').focus()`);
+    await send('Input.insertText', {text});
+    await send('Input.dispatchKeyEvent', { type:'keyDown', key:'Enter', code:'Enter', windowsVirtualKeyCode:13, modifiers:priority ? 2 : 0 });
+    await send('Input.dispatchKeyEvent', { type:'keyUp', key:'Enter', code:'Enter', windowsVirtualKeyCode:13 });
+    await until(`!document.querySelector('.chat-input').value`, 'queued draft cleared');
+  };
+  await submitPrompt('Wait here');
+  await until(`!!document.querySelector('.queue-row')`, 'queued during approval');
+  await send('Emulation.setEmulatedMedia',{features:[{ name:'prefers-reduced-motion',value:'reduce' }]});
+  await js(`document.querySelector('[data-panel=tasks]').click()`);
+  await until(`document.querySelector('.agents-panel')?.innerText.includes('Needs approval')`, 'approval in Agents');
+  assert.doesNotMatch(await js(`document.querySelector('.agents-panel').innerText`), /private-approval-command|private-hidden-event|%/);
+  assert.equal(await js(`document.querySelector('.agents-panel').getAnimations({subtree:true}).length`),0);
+  await js(`document.querySelector('.agent-chat').click()`);
+  await send('Emulation.setEmulatedMedia',{features:[]});
+  await js(`document.querySelector('.approval-actions button').click()`);
+  await until(`document.querySelector('.chat-scroll').innerText.includes('All done.')`, 'completed stream');
+  await until(`document.querySelector('.env-modal')?.innerText.includes('QA_FIXTURE_KEY')`, 'names-only request');
+  assert.doesNotMatch(await js(`document.querySelector('.env-modal').innerText`), /\bHOME\b/);
+  assert.deepEqual(approvals, [{ choice: 'once', request_id: 'approve1' }]);
+  assert.deepEqual(submitted.map(s => s.message), ['Run fixture']);
+  const saved = () => fs.readFileSync(path.join(home, '.hermes-mission-control.json'), 'utf8');
+  await waitFor(() => saved().includes('All done.'), { label: 'saved reply' });
+  assert.doesNotMatch(saved(), /fake-old-value|fake-new-value|private tool|private-approval-command|fixture-agent-key|smoketoken/);
+  assert.doesNotMatch(saved(), /Wait here/);
+  await js(`Array.from(document.querySelectorAll('.env-modal button')).find(b => b.innerText === 'Cancel').click()`);
+  await until(`!!document.querySelector('.queue-resume:enabled')`, 'secret request pauses follow-ups');
+  await js(`document.querySelector('.queue-resume').click()`);
+  await waitFor(() => submitted.length === 2, { label:'second SSE request' });
+  await submitPrompt('Later'); await submitPrompt('Priority', true);
+  await waitFor(() => stops === 1, { label:'stop correct API run' });
+  assert.deepEqual(submitted.map(s => s.message), ['Run fixture','Wait here']);
+  complete();
+  await until(`document.querySelector('.chat-scroll').innerText.includes('Answer: Later')`, 'drain after run.cancelled');
+  assert.deepEqual(submitted.map(s => s.message), ['Run fixture','Wait here','Priority','Later']);
+  assert.equal(stops, 1);
+  assert.deepEqual(errors, []);
 });

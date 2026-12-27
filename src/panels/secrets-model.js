@@ -1,146 +1,135 @@
-// Secrets panel logic, async and DOM-free. All file access goes through an
-// injected Node-style `fs.promises` (`fsp`) and `path`, so the same code runs
-// against the browser shim and under node --test.
+// Pure dotenv editor. A row owns one logical assignment, not every occurrence
+// of a name. Keep the source offsets so untouched bytes never get reformatted.
+export const validEnvKey = key => typeof key === 'string' && /^[A-Za-z_][A-Za-z_0-9]*$/.test(key);
+export const mask = () => '••••••••';
 
-// Directories we never descend into (huge, no user env files worth reading).
-export const IGNORE_DIRS = new Set([
-  "node_modules", ".git", ".next", ".turbo", "dist", "build", "out",
-  ".venv", "venv", "__pycache__", ".cache", "coverage", ".pnpm-store",
-  "target", ".yarn", ".nuxt", ".output", ".svelte-kit", ".astro",
-  ".terraform", "release", "linux-unpacked",
-]);
-
-/** Files a dev would actually put env vars in. */
-export function isEnvFile(name) {
-  return /^\.env(\..+)?$/.test(name) || name === "env" || name === ".envrc";
+function assignments(text) {
+  if (/[\0\ufffd]|\r(?!\n)/.test(text)) throw new Error('Unsupported file encoding.');
+  const rows = [];
+  const lines = text.split('\n');
+  let start = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = i, first = lines[i].replace(/\r$/, '');
+    const prefix = /^(?:\uFEFF)?[ \t]*(?:export[ \t]+)?([a-zA-Z_][a-zA-Z0-9_]*)[ \t]*=[ \t]*/.exec(first);
+    if (!prefix) { start += lines[i].length + 1; continue; }
+    const from = start + prefix[0].length;
+    const quote = text[from];
+    let to, value;
+    if (quote === '"' || quote === "'" || quote === '`') {
+      let pos = from + 1;
+      while (pos < text.length && text[pos] !== quote) {
+        if (text[pos] === '\\') pos++;
+        if (text[pos] === '\n') i++;
+        pos++;
+      }
+      if (pos >= text.length || !/^[ \t]*(?:#|\r?\n|$)/.test(text.slice(pos + 1))) {
+        throw new Error('Check the quoted value on line ' + (line + 1) + '.');
+      }
+      to = pos + 1;
+      value = text.slice(from + 1, pos);
+      if (quote === '"') value = value.replace(/\\(["\\$`])/g, '$1');
+      if (quote === "'") value = value.replace(/\\(['\\])/g, '$1');
+    } else {
+      value = first.slice(prefix[0].length).split('#',1)[0].trimEnd();
+      to = from + value.length;
+    }
+    let end = start;
+    for (let l = line; l <= i; l++) end += lines[l].length + 1;
+    rows.push({ key:prefix[1], value, line, start, from, to, end });
+    start = end;
+  }
+  return rows;
 }
 
-const exists = (fsp, p) => fsp.access(p).then(() => true, () => false);
+export const parse = text => assignments(text).map(({ key, value, line }) => ({ key, value, line }));
+export const parseEnvText = text => Object.fromEntries(parse(text).map(r => [r.key, r.value]));
 
-/**
- * Depth-limited depth-first walk for env files. Returns absolute paths in the
- * same order as the original sync walk (directory entries in readdir order,
- * recursing as directories are met).
- */
-export async function findEnvFiles(fsp, path, root, maxDepth = 6, maxFiles = 40) {
-  const out = [];
-  async function walk(dir, depth) {
-    if (depth > maxDepth || out.length >= maxFiles) return;
+function locate(text, key, line) {
+  if (!validEnvKey(key)) throw new Error('Invalid variable name.');
+  const rows = assignments(text).filter(row => row.key === key);
+  if (line == null) return rows.at(-1);
+  const hit = rows.find(row => row.line === line);
+  if (!hit) throw new Error('Assignment changed. Rescan before editing.');
+  return hit;
+}
+
+export function upsertVar(text, key, value, line) {
+  const row = locate(text, key, line);
+  if (typeof value !== 'string' || /[\r\n\0]/.test(value)) throw new Error('Use a single-line value.');
+  const encoded = /^[A-Za-z0-9_@%+:,./=-]*$/.test(value) ? value : `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
+  if (row) {
+    const space = text[row.to] === '#' && row.from === row.to ? ' ' : '';
+    return text.slice(0, row.from) + encoded + space + text.slice(row.to);
+  }
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const final = text.endsWith('\n');
+  return text + (text && !final ? eol : '') + `${key}=${encoded}` + (final ? eol : '');
+}
+
+export function removeVar(text, key, line) {
+  const row = locate(text, key, line);
+  if (!row) return text;
+  const start = row.start === 0 && text.startsWith('\uFEFF') ? 1 : row.start;
+  return text.slice(0, start) + text.slice(row.end);
+}
+
+// null = ordinary single-value paste (including base64 padding); {} = an
+// assignment block with no matches. Never turn a foreign block into a value.
+export function parseSecretPaste(text, names) {
+  const multi = /[\r\n]/.test(text);
+  const first = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(text)?.[1];
+  if (!multi && (!first || (!names.includes(first) && !/^[A-Z][A-Z0-9_]*$/.test(first)))) return null;
+  const rows = parse(text).filter(r => names.includes(r.key));
+  if (new Set(rows.map(r => r.key)).size !== rows.length || rows.some(r => /[\r\n]/.test(r.value))) {
+    throw new Error('Paste one assignment per name.');
+  }
+  return Object.fromEntries(rows.map(r => [r.key,r.value]));
+}
+
+const IGNORE = new Set(['node_modules','dist','build','out','venv','__pycache__','coverage','target','release','linux-unpacked','vendor']);
+const template = /(?:^|[._-])(?:examples?|sample|template|defaults?|dist|bak|backup|copy|old|orig|save|swp|txt|md|json|enc|vault|schema|testdata|disabled|lock)(?:$|[._-])/i;
+export const isEnvFile = name => /^\.env(?:\.[a-zA-Z0-9_-]+(?:\.local)?)?$/.test(name) && !template.test(name);
+export const safeFolder = name => !IGNORE.has(name) && (!name.startsWith('.') || ['.config','.env.d'].includes(name));
+
+// Breadth first, with budgets for empty trees as well as files. Never descend
+// through links: both Node and the bridge report them as neither file nor dir.
+export async function findEnvFiles(fsp, path, root, maxDepth = 6, maxFiles = 40, peers = new Set()) {
+  const files = [], queue = [{dir:root,depth:0}];
+  for (let i = 0; i < queue.length && files.length < maxFiles; i++) {
+    const {dir,depth} = queue[i];
     let entries;
-    try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
-    catch { return; }
+    try { entries = await fsp.readdir(dir, {withFileTypes:true}); }
+    catch { continue; }
     for (const e of entries) {
-      if (out.length >= maxFiles) return;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (IGNORE_DIRS.has(e.name)) continue;
-        // Skip dot dirs except ones that may hold env files.
-        if (e.name.startsWith(".") && e.name !== ".env.d" && e.name !== ".config") continue;
-        await walk(full, depth + 1);
-      } else if (isEnvFile(e.name)) {
-        out.push(full);
+      if (files.length >= maxFiles) break;
+      if (e.isDirectory() && depth < maxDepth && queue.length < 200 && safeFolder(e.name)) {
+        queue.push({dir:path.join(dir,e.name),depth:depth+1});
+      } else if (e.isFile()) {
+        if (/^\.env(?:\.|$)/.test(e.name) && peers.size < maxFiles) peers.add(dir);
+        if (isEnvFile(e.name)) files.push(path.join(dir,e.name));
       }
     }
   }
-  await walk(root, 0);
-  return out;
+  return files;
 }
 
-/**
- * Sections (tabs) for the panel. Explicit `mission.secrets` wins; otherwise
- * project .env/.env.local, every env file found, then the global hermes env.
- * Each section carries `exists` so render never touches the filesystem.
- */
-export async function detectSections(fsp, path, root, { mission, homedir }) {
-  let list;
-  if (mission?.secrets?.length) {
-    list = mission.secrets.map(s => ({
-      name: s.name,
-      file: path.isAbsolute(s.file) ? s.file : path.join(root, s.file),
-    }));
-  } else {
-    const seen = new Set();
-    list = [];
-    const push = (file, name) => {
-      if (seen.has(file)) return;
-      seen.add(file);
-      list.push({ file, name });
-    };
-    push(path.join(root, ".env"), `${path.basename(root)} · .env`);
-    push(path.join(root, ".env.local"), `${path.basename(root)} · .env.local`);
-    for (const file of await findEnvFiles(fsp, path, root)) {
-      const rel = path.relative(root, file);
-      const parts = rel.split(path.sep);
-      const label = parts.length === 1
-        ? `${path.basename(root)} · ${rel}`
-        : `${parts.slice(0, -1).join("/")} · ${parts[parts.length - 1]}`;
-      push(file, label);
-    }
-    push(path.join(homedir, ".hermes", ".env"), "hermes · global");
+// No global or production target is ever implicit. A request spanning several
+// different services needs a human selection, not an arbitrary first match.
+export function suggestEnvFile(files, names = []) {
+  const project = files.filter(f => f.scope === 'project' && !f.error);
+  const roots = project.filter(f => ['.env.local','.env'].includes(f.rel));
+  const hits = new Set();
+  for (const name of names) {
+    const matches = project.filter(f => f.keys.some(k => k.key === name));
+    const primary = roots.find(t => matches.includes(t));
+    if (primary) hits.add(primary.file);
+    else for (const f of matches) hits.add(f.file);
   }
-  const flags = await Promise.all(list.map(s => exists(fsp, s.file)));
-  return list.map((s, i) => ({ ...s, exists: flags[i] }));
-}
-
-export const parse = text => text.split("\n").map((line, i) => {
-  const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-  return m ? { key: m[1], value: m[2].replace(/^["']|["']$/g, ""), line: i } : null;
-}).filter(Boolean);
-
-export const mask = v => (v.length <= 6 ? "•".repeat(v.length) : v.slice(0, 3) + "•".repeat(Math.min(v.length - 5, 18)) + v.slice(-2));
-
-/**
- * Set `key` in env text, preserving all other lines; appends when absent.
- * Values with whitespace/#/quotes/$ are double-quoted and escaped so a shell
- * re-parse yields the same value.
- */
-export function upsertVar(existing, key, value) {
-  const needsQuote = /[\s#"'`$]/.test(value);
-  const escaped = needsQuote ? `"${value.replace(/(["\\$`])/g, "\\$1")}"` : value;
-  if (existing === "") return `${key}=${escaped}`;   // new/empty file: no leading blank line
-  let found = false;
-  const out = existing.split("\n").map(line => {
-    const m = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(.*)$/);
-    if (m && m[2] === key) { found = true; return `${m[1]}${m[2]}=${escaped}`; }
-    return line;
-  });
-  if (!found) {
-    if (out.length && out[out.length - 1] !== "") out.push("");
-    out.push(`${key}=${escaped}`);
+  if (hits.size > 1) return '';
+  if (hits.size) {
+    const hit = project.find(f => hits.has(f.file));
+    return /(?:^|\/)\.env(?:\.local)?$/.test(hit.rel) ? hit.file : '';
   }
-  return out.join("\n");
-}
-
-/** Drop every assignment of `key` from env text. */
-export function removeVar(existing, key) {
-  return existing.split("\n").filter(line => {
-    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/);
-    return !m || m[1] !== key;
-  }).join("\n");
-}
-
-const readOr = (fsp, file, dflt) => fsp.readFile(file, "utf8").catch(e => {
-  if (e?.code === "ENOENT") return dflt;
-  throw e;
-});
-
-/** Vars in `file`, or [] when it doesn't exist yet. */
-export async function readVars(fsp, file) {
-  const text = await readOr(fsp, file, null);
-  return text == null ? [] : parse(text);
-}
-
-/** Create/update a key; creates the file (and parent dirs) mode 0600. */
-export async function writeVar(fsp, path, file, key, value) {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const existing = await readOr(fsp, file, "");
-  await fsp.writeFile(file, upsertVar(existing, key, value));
-  try { await fsp.chmod(file, 0o600); } catch { /* ignore */ }
-}
-
-/** Remove a key; a missing file is a no-op. */
-export async function deleteVar(fsp, file, key) {
-  const existing = await readOr(fsp, file, null);
-  if (existing == null) return;
-  await fsp.writeFile(file, removeVar(existing, key));
+  if (names.some(n => files.some(f => f.scope === 'global' && f.keys.some(k => k.key === n)))) return '';
+  return (roots.find(f => f.exists) || roots.find(f => f.rel === '.env'))?.file || '';
 }

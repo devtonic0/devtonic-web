@@ -1,0 +1,12 @@
+.prompt-queue { margin:-2px 0 8px; padding-bottom:7px; border-bottom:1px solid var(--border2); font-size:12px; color:var(--dim) }
+.prompt-queue :is(.queue-heading,.queue-actions,.queue-row) { display:flex; align-items:center; gap:6px }
+.prompt-queue .queue-heading { justify-content:space-between; padding:2px 0 4px; font-weight:600 }
+.prompt-queue ol { list-style:none; padding:0; margin:0; max-height:min(16vh,100px); overflow:auto }
+.prompt-queue .queue-row span:nth-child(2) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; color:var(--text) }
+.prompt-queue .queue-actions { justify-content:flex-end; flex-wrap:wrap }
+.prompt-queue ol + .queue-actions { margin-top:5px }
+.prompt-queue button { padding:5px 9px; font:inherit; border-radius:7px; border:1px solid var(--border2); background:var(--panel); color:var(--text) }
+.prompt-queue .queue-row button { display:grid; padding:5px; background:transparent; border-color:transparent; color:var(--dim) }
+.prompt-queue :is(.queue-add,.queue-resume), .prompt-queue button:enabled:hover { background:var(--selected); color:var(--ink) }
+.prompt-queue button:enabled:hover { border-color:var(--accent) }
+.prompt-queue button:disabled { opacity:.55; cursor:default }

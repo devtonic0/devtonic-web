@@ -1,0 +1,41 @@
+.dt-usage { container: usage / inline-size; }
+.dt-usage .du-scroll { overflow: auto; min-height: 0; padding: 16px; font-size: 12px; line-height: 1.55; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dt-usage :is(h2,h3,p) { margin: 0; }
+.dt-usage h2 { font-size: 15px; letter-spacing: -.02em; }
+.dt-usage h3 { font-size: 13px; margin: 20px 0 8px; }
+.dt-usage .du-line, .dt-usage .du-actions, .dt-usage .du-fields, .dt-usage .du-breakdown { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.dt-usage .du-line { justify-content: space-between; }
+.dt-usage .du-actions { gap: 5px; }
+.dt-usage .du-note, .dt-usage .du-breakdown, .dt-usage .du-day, .dt-usage .du-metrics span { color: var(--dim); }
+.dt-usage .du-note { margin-top: 4px; }
+.dt-usage .du-message { margin: 12px 0; padding: 10px 12px; background: var(--bg2); border-left: 2px solid var(--accent); border-radius: 4px; }
+.dt-usage .du-message.warn { border-color: var(--warn); }
+.dt-usage .du-message[role="alert"]:not(.warn) { border-color: var(--red); }
+.dt-usage :is(select, input, button) { min-height: 28px; font: inherit; padding: 4px 7px; color: var(--text); background: var(--bg2); border: 1px solid var(--border2); border-radius: 7px; max-width: 100%; }
+.dt-usage button { display: inline-flex; align-items: center; justify-content: center; }
+.dt-usage :is(button,select):enabled:hover { background: var(--selected, var(--panel)); border-color: var(--accent); }
+.dt-usage :is(button,select,input,summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dt-usage .du-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(112px,100%),1fr)); gap: 10px 15px; margin: 16px 0 8px; }
+.dt-usage .du-metrics b { display: block; font-size: clamp(16px, 3.75cqi, 23px); letter-spacing: -.03em; line-height: 1.3; font-weight: 600; }
+.dt-usage .du-breakdown { font-size: 11px; margin-top: 5px; gap: 2px 12px; }
+.dt-usage .du-breakdown b, .dt-usage .du-day b { font-weight: 500; color: var(--text); }
+.dt-usage .du-days { max-height: 238px; overflow: auto; display: grid; grid-template-columns: auto minmax(24px,1fr) auto auto; column-gap: 12px; }
+.dt-usage .du-day { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; text-align: right; min-height: 25px; font-size: 11px; }
+.dt-usage .du-day span:first-child { text-align: left; }
+.dt-usage .du-day div { height: 6px; border-radius: 3px; background: var(--border); }
+.dt-usage .du-day i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.dt-usage .du-model { border-top: 1px solid var(--border); padding: 11px 0; }
+.dt-usage .du-model strong { font-size: 13px; }
+.dt-usage .du-model .du-note { margin-top: 1px; }
+.dt-usage details { margin-top: 8px; }
+.dt-usage summary { color: var(--accent); cursor: pointer; width: fit-content; }
+.dt-usage .du-budget { border-top: 1px solid var(--border); padding: 12px 0; }
+.dt-usage .du-fields { align-items: end; margin-top: 8px; }
+.dt-usage .du-fields label { display: grid; gap: 3px; font-size: 11px; color: var(--dim); }
+.dt-usage .du-fields input { width: 90px; }
+@container usage (max-width: 340px) {
+  .dt-usage .du-scroll { padding: 10px; }
+  .dt-usage .du-days { column-gap: 6px; grid-template-columns: auto minmax(12px,1fr) auto; }
+  .dt-usage .du-day span:last-child { display: none; }
+  .dt-usage .du-metrics { grid-template-columns: repeat(auto-fit,minmax(min(95px,100%),1fr)); }
+}

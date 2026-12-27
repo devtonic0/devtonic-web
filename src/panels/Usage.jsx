@@ -1,208 +1,207 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { loadSettings, saveSettings } from "../store.js";
-import { hermesPath } from "../platform/hermes.js";
+import {
+  USAGE_READER, buckets, costText, dailyAlert, parseUsageLog, summarizeUsage,
+  threshold, usagePaths, usageWindow,
+} from "./usage-data.mjs";
+import "./usage.css";
 
-// API Usage: parses agent.log API-call lines (tokens in/out + model) into
-// per-day / per-model usage, estimates cost from a price table, and enforces
-// user-set warning/limit thresholds (visual banner; limit = red alert).
-const fs = window.require("fs");
-const path = window.require("path");
-const os = window.require("os");
-const { spawn } = window.require("child_process");
+const { execFile } = window.require("child_process");
+const paths = usagePaths(window.require("os").homedir(), window.process.platform, window.process.env);
+const executables = window.process.platform === "win32" ? [["py", "-3"], ["python"], ["python3"]] : [["python3"], ["python"]];
+const count = n => n.toLocaleString();
+const calls = stats => stats.callsKnown ? count(stats.calls) : stats.calls ? `${count(stats.calls)}+` : "—";
 
-const LOG = path.join(os.homedir(), ".hermes", "logs", "agent.log");
-
-// $ per 1M tokens (input, output). Editable in the UI; persisted to settings.
-const DEFAULT_PRICES = {
-  "claude-fable-5-1": { in: 3, out: 15 },
-  "claude-fable-5": { in: 3, out: 15 },
-  "claude-opus-5-5": { in: 15, out: 75 },
-  "claude-opus-5": { in: 15, out: 75 },
-  "claude-sonnet-4-5": { in: 3, out: 15 },
-  "claude-opus-4": { in: 15, out: 75 },
-  "gpt-4o-mini": { in: 0.15, out: 0.6 },
-  "gpt-4o": { in: 2.5, out: 10 },
-  default: { in: 3, out: 15 },
-};
-
-// cache hit discount: cached input tokens billed at 10% (Anthropic cache-read)
-function parseLog(text) {
-  const byDay = new Map(); // day -> { models: Map(model -> {in, out, cachedIn, calls}) }
-  const re = /^(\d{4}-\d{2}-\d{2}) [\d:,. ]+INFO .*?conversation_loop: API call #\d+: model=(\S+) provider=\S+ in=(\d+) out=(\d+).*?(?:cache=(\d+)\/(\d+))?/;
-  for (const line of text.split("\n")) {
-    const m = line.match(re);
-    if (!m) continue;
-    const [, day, model, tin, tout, cached] = m;
-    if (!byDay.has(day)) byDay.set(day, new Map());
-    const models = byDay.get(day);
-    if (!models.has(model)) models.set(model, { in: 0, out: 0, cachedIn: 0, calls: 0 });
-    const s = models.get(model);
-    s.in += +tin; s.out += +tout; s.cachedIn += +(cached ?? 0); s.calls++;
+// Use the authenticated async bridge on web, not a new endpoint, a shell, or
+// a direct DB download. Neither Python diagnostics nor launch args reach the UI.
+async function query(args) {
+  for (const [bin, ...prefix] of executables) {
+    try {
+      const json = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("timeout")), 10000);
+        execFile(bin, [...prefix, "-I", "-S", "-c", USAGE_READER, paths.db, ...args],
+          { timeout: 8000, maxBuffer: 4e6, windowsHide: true }, (error, stdout) => {
+            clearTimeout(timer);
+            if (error) reject(error);
+            else resolve(stdout);
+          });
+      });
+      return JSON.parse(json);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
   }
-  return byDay;
+  throw Object.assign(new Error(), { code: "ENOENT" });
 }
 
-function cost(stats, prices) {
-  const p = prices[stats.model] ?? prices.default;
-  const fresh = stats.in - stats.cachedIn;
-  return (Math.max(fresh, 0) * p.in + stats.cachedIn * p.in * 0.1 + stats.out * p.out) / 1e6;
+async function readUsage(now) {
+  const range = usageWindow(30, now);
+  let reason;
+  try {
+    const rows = await query([String(range.since), String(+now / 1000)]);
+    if (!Array.isArray(rows)) throw new Error();
+    return { rows, now, keys: range.keys, source: "Hermes state.db" };
+  } catch (error) {
+    if (error.code === "ENOENT") throw new Error("Python 3 with SQLite is required on the Hermes host. Check its PATH, then refresh.");
+    reason = error.code === 2 ? "No state.db found." : error.code === 3 ? "Unrecognized state.db schema." : "Could not read state.db.";
+  }
+  // Never mix calls from agent.log with database totals. The same call may
+  // appear in both, and only the database carries trustworthy cost metadata.
+  try {
+    const { text, clipped } = await query(["log"]);
+    const { rows, skipped } = parseUsageLog(text, now);
+    return { rows, now, keys: range.keys, source: "Recent agent.log", reason, clipped, skipped };
+  } catch (error) {
+    const tail = error.code === 2 ? "No agent.log found." : "Could not read recent agent.log entries.";
+    throw new Error(`${reason} ${tail} Check the Hermes profile and host permissions, then refresh.`);
+  }
 }
 
-const fmtT = n => (n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(0) + "k" : String(n));
-const fmt$ = n => "$" + n.toFixed(n >= 10 ? 0 : 2);
+function ModelUsage({ model, rates, onRate }) {
+  return (
+    <article className="du-model">
+      <div className="du-line"><strong>{model.model}</strong><b>{costText(model)}</b></div>
+      <div className="du-note">{model.provider} · {calls(model)} calls · {count(model.tokens)} tokens</div>
+      <div className="du-breakdown">
+        {Object.entries(buckets).map(([field, label]) => <span key={field}>{label} <b>{count(model[field])}</b></span>)}
+      </div>
+      {model.needsRates && <details>
+        <summary>{rates ? "Edit estimate" : "Set rates for unpriced calls"}</summary>
+        <p className="du-note">USD per million tokens. Fill each used category. Blank means unknown, not free. Hermes amounts take precedence.</p>
+        <form className="du-fields" onSubmit={event => {
+          event.preventDefault();
+          const values = {};
+          for (const [field, value] of new FormData(event.currentTarget)) {
+            if (value !== "") values[field] = Number(value);
+          }
+          onRate(model.key, values);
+        }}>
+          {Object.entries(buckets).map(([field, label]) => <label key={field}>{label}
+            <input type="number" name={field} min="0" step="any" placeholder="—" defaultValue={rates?.[field] ?? ""} />
+          </label>)}
+          <button>Apply rates</button>
+        </form>
+      </details>}
+    </article>
+  );
+}
 
 export default function Usage() {
-  const s0 = loadSettings();
-  const [prices, setPrices] = useState(s0.prices ?? DEFAULT_PRICES);
-  const [warnAt, setWarnAt] = useState(s0.usageWarn ?? 10);
-  const [limitAt, setLimitAt] = useState(s0.usageLimit ?? 25);
-  const [days, setDays] = useState([]);
-  const [today, setToday] = useState({ cost: 0, in: 0, out: 0, calls: 0 });
-  const [rateBusy, setRateBusy] = useState("");
-  const [rateMsg, setRateMsg] = useState("");
-
-  const refresh = useCallback(async () => {
-    let text = "";
-    // The agent log can be large; fetch it async so the 30 s poll never blocks the UI.
-    try { text = await fs.promises.readFile(LOG, "utf8"); } catch { return; }
-    const byDay = parseLog(text);
-    const rows = [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 14).map(([day, models]) => {
-      let dayCost = 0, tin = 0, tout = 0, calls = 0;
-      const perModel = [...models.entries()].map(([model, st]) => {
-        const c = cost({ ...st, model }, prices);
-        dayCost += c; tin += st.in; tout += st.out; calls += st.calls;
-        return { model, ...st, cost: c };
-      }).sort((a, b) => b.cost - a.cost);
-      return { day, cost: dayCost, in: tin, out: tout, calls, perModel };
-    });
-    setDays(rows);
-    const todayKey = new Date().toISOString().slice(0, 10);
-    const t = rows.find(r => r.day === todayKey);
-    setToday(t ?? { cost: 0, in: 0, out: 0, calls: 0 });
-  }, [prices]);
+  const panel = useRef(null);
+  const [settings, setSettings] = useState(() => {
+    const s = loadSettings();
+    // Legacy prices contained speculative defaults, even after an unrelated edit.
+    return { usageWarn: threshold(s.usageWarn ?? 10), usageLimit: threshold(s.usageLimit ?? 25), usageRates: s.usageRates ?? {} };
+  });
+  const [period, setPeriod] = useState(7);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [busy, setBusy] = useState(true);
+  const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
-    refresh();
-    const iv = setInterval(refresh, 30000);
-    return () => clearInterval(iv);
+    let live = true, pending = false;
+    async function load() {
+      if (pending || !live) return;
+      pending = true;
+      setBusy(true);
+      try {
+        const next = await readUsage(new Date());
+        if (live) { setData(next); setError(""); }
+      } catch (e) {
+        if (live) { setData(null); setError(e.message); }
+      } finally {
+        pending = false;
+        if (live) setBusy(false);
+      }
+    }
+    load();
+    const timer = setInterval(() => {
+      if (!document.hidden && panel.current?.getClientRects().length) load();
+    }, 60000);
+    return () => { live = false; clearInterval(timer); };
   }, [refresh]);
 
-  function saveThresholds(w, l) {
-    setWarnAt(w); setLimitAt(l);
-    saveSettings({ usageWarn: w, usageLimit: l });
+  function save(patch) {
+    try {
+      saveSettings(patch);
+      setSettings(prev => ({ ...prev, ...patch }));
+      setSaveError("");
+    } catch { setSaveError("Could not save usage preferences. Check write access."); }
   }
-  function setPrice(model, key, val) {
-    const next = { ...prices, [model]: { ...(prices[model] ?? prices.default), [key]: +val || 0 } };
-    setPrices(next);
-    saveSettings({ prices: next });
-  }
-
-  function resetRates() {
-    setPrices(DEFAULT_PRICES);
-    saveSettings({ prices: DEFAULT_PRICES });
-    setRateMsg("rates reset to defaults");
+  function setRate(key, values) {
+    const next = { ...settings.usageRates };
+    if (Object.keys(values).length) next[key] = values;
+    else delete next[key];
+    save({ usageRates: next });
   }
 
-  // AI rate lookup: Hermes web-searches current $/1M pricing for a model.
-  function aiFindRates(model) {
-    if (rateBusy) return;
-    setRateBusy(model);
-    setRateMsg("");
-    const prompt = `Search the web for the current API pricing of the LLM model "${model}" in USD per 1 million tokens (input and output). Reply with ONLY this JSON on one line, nothing else: {"in": <input $/1M>, "out": <output $/1M>, "source": "<url>"}`;
-    let out = "";
-    const p = spawn(hermesPath(), ["--cli", "-z", prompt], { env: { ...process.env } });
-    p.stdout.on("data", d => (out += d.toString()));
-    p.on("close", () => {
-      setRateBusy("");
-      try {
-        const j = JSON.parse(out.trim().match(/\{[^}]*\}/)?.[0] ?? "");
-        if (typeof j.in !== "number" || typeof j.out !== "number") throw new Error();
-        const next = { ...prices, [model]: { in: j.in, out: j.out } };
-        setPrices(next);
-        saveSettings({ prices: next });
-        setRateMsg(`✓ ${model}: $${j.in}/M in · $${j.out}/M out — ${j.source ?? "web"}`);
-      } catch {
-        setRateMsg(`⚠️ couldn't parse rates for ${model}: ${out.trim().slice(0, 120)}`);
-      }
-    });
-    p.on("error", e => { setRateBusy(""); setRateMsg(`⚠️ ${e.message}`); });
-  }
-
-  const status = today.cost >= limitAt ? "limit" : today.cost >= warnAt ? "warn" : "ok";
-  const maxCost = Math.max(...days.map(d => d.cost), 0.01);
+  const report = useMemo(() => data && summarizeUsage(data.rows, data.keys.slice(0, period), settings.usageRates), [data, period, settings.usageRates]);
+  const { usageWarn, usageLimit } = settings;
+  const alert = report && dailyAlert(report.today, usageWarn, usageLimit);
+  const peak = report ? Math.max(1, ...report.days.map(d => d.tokens)) : 1;
+  const total = report?.total;
 
   return (
-    <div className="panel-body">
-      <div className="usage-scroll">
-        {status !== "ok" && (
-          <div className={`usage-banner ${status}`}>
-            {status === "limit"
-              ? `⛔ LIMIT REACHED — today ${fmt$(today.cost)} ≥ ${fmt$(limitAt)} limit. Consider pausing or switching to a cheaper model in ⚙ Config.`
-              : `⚠️ ${fmt$(today.cost)} today — past your ${fmt$(warnAt)} warning threshold.`}
-          </div>
-        )}
-
-        <div className="usage-today">
-          <div>
-            <div className="usage-big" style={{ color: status === "limit" ? "var(--red)" : status === "warn" ? "var(--warn)" : "var(--ok)" }}>
-              {fmt$(today.cost)}
-            </div>
-            <div className="usage-sub">today (est.)</div>
-          </div>
-          <div className="usage-meters">
-            <div className="usage-meter"><span>vs warning {fmt$(warnAt)}</span>
-              <div className="meter"><div className="meter-fill warn" style={{ width: Math.min(100, (today.cost / warnAt) * 100) + "%" }} /></div>
-            </div>
-            <div className="usage-meter"><span>vs limit {fmt$(limitAt)}</span>
-              <div className="meter"><div className="meter-fill limit" style={{ width: Math.min(100, (today.cost / limitAt) * 100) + "%" }} /></div>
-            </div>
-            <div className="usage-sub">{today.calls} calls · {fmtT(today.in)} in / {fmtT(today.out)} out</div>
+    <div ref={panel} className="panel-body dt-usage">
+      <div className="du-scroll">
+        <div className="du-line">
+          <h2>Hermes usage</h2>
+          <div className="du-actions">
+            <select aria-label="Usage period" value={period} onChange={e => setPeriod(Number(e.target.value))}>
+              {[1, 7, 14, 30].map(n => <option key={n} value={n}>{n === 1 ? "Today" : `Last ${n} days`}</option>)}
+            </select>
+            <button title="Refresh usage" aria-label="Refresh usage" disabled={busy} onClick={() => setRefresh(v => v + 1)}><RefreshCw size={14} /></button>
           </div>
         </div>
-
-        <div className="git-section">thresholds</div>
-        <div className="cfg-row">
-          <label className="usage-label">warn at $<input type="number" value={warnAt} min={0} onChange={e => saveThresholds(+e.target.value, limitAt)} /></label>
-          <label className="usage-label">limit at $<input type="number" value={limitAt} min={0} onChange={e => saveThresholds(warnAt, +e.target.value)} /></label>
-          <span className="cfg-hint" style={{ margin: "auto 0" }}>per day, estimated</span>
-        </div>
-
-        <div className="git-section">last {days.length} days</div>
-        {days.map(d => (
-          <div key={d.day} className="usage-day">
-            <span className="usage-date">{d.day.slice(5)}</span>
-            <div className="usage-bar-wrap">
-              <div className="usage-bar" style={{ width: Math.max(2, (d.cost / maxCost) * 100) + "%" }} />
+        <div className="du-note" role="status">{busy ? "Reading usage…" : data && `${data.source} · Updated ${data.now.toLocaleTimeString()}`}</div>
+        {error && <p className="du-message" role="alert">{error}</p>}
+        {saveError && <p className="du-message" role="alert">{saveError}</p>}
+        {report && <>
+          {data.reason ? <p className="du-message">{data.reason} Showing only logged calls{data.clipped ? " from the last 2 MB" : ""}, by local call date. Totals may be incomplete.{data.skipped > 0 && ` ${data.skipped} entries lacked valid counts.`}</p>
+            : <div className="du-note">All projects · Local session start date · Includes auxiliary calls</div>}
+          {alert && <p className={`du-message ${alert}`} role="alert">Daily {alert === "limit" ? "limit" : "warning"} reached · {costText(report.today)} today. Alerts don’t stop calls.</p>}
+          {!report.models.length ? <p className="du-message">No recorded usage {period === 1 ? "today" : `in the last ${period} days`}. {period < 30 ? "Try a longer period or refresh after a call." : "Refresh after a Hermes call."}</p> : <>
+            <div className="du-metrics">
+              <div><span>Total tokens</span><b>{count(total.tokens)}</b></div>
+              <div><span>API calls</span><b>{calls(total)}</b></div>
+              <div><span>Cost · USD</span><b>{costText(total)}</b></div>
             </div>
-            <span className="usage-cost">{fmt$(d.cost)}</span>
-            <span className="usage-detail">{d.calls} calls · {fmtT(d.in + d.out)} tok</span>
-          </div>
-        ))}
-
-        <div className="git-section">by model (today) + rates $/1M</div>
-        {(today.perModel ?? []).map(m => (
-          <div key={m.model} className="usage-model">
-            <span className="usage-model-name">{m.model}</span>
-            <span className="usage-detail">{m.calls} calls · {fmtT(m.in)}/{fmtT(m.out)} · cache {m.in ? Math.round((m.cachedIn / m.in) * 100) : 0}%</span>
-            <span className="usage-cost">{fmt$(m.cost)}</span>
-            <label className="usage-rate">in <input type="number" step="0.05" value={(prices[m.model] ?? prices.default).in} onChange={e => setPrice(m.model, "in", e.target.value)} /></label>
-            <label className="usage-rate">out <input type="number" step="0.05" value={(prices[m.model] ?? prices.default).out} onChange={e => setPrice(m.model, "out", e.target.value)} /></label>
-            <button
-              className="tb-btn"
-              title="AI: search the web for this model's current pricing"
-              disabled={!!rateBusy}
-              onClick={() => aiFindRates(m.model)}
-            >{rateBusy === m.model ? "…" : "✨ find"}</button>
-          </div>
-        ))}
-        <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 6 }}>
-          <button className="tb-btn" onClick={resetRates}>↺ reset all rates to defaults</button>
-          {rateBusy && <span className="cfg-hint">✨ Hermes is searching for {rateBusy} pricing…</span>}
-        </div>
-        {rateMsg && <div className="cfg-hint" style={{ marginTop: 6 }}>{rateMsg}</div>}
-        <div className="cfg-hint" style={{ marginTop: 8 }}>
-          Estimates from agent.log token counts; cached input billed at 10%. Edit rates inline, or ✨ find lets Hermes look up current pricing online.
-        </div>
+            <div className="du-breakdown">
+              {Object.entries(buckets).map(([field, label]) => <span key={field}>{label} <b>{count(total[field])}</b></span>)}
+            </div>
+            {total.unknown > 0 && <p className="du-note">Some calls have no price. Missing amounts are excluded, not counted as free.</p>}
+            {total.estimated && <p className="du-note">≈ includes estimates, not a provider invoice.</p>}
+            {!total.callsKnown && <p className="du-note">Call counts are unavailable for some older sessions.</p>}
+            {period > 1 && <>
+              <h3>Daily tokens</h3>
+              <div className="du-days">{report.days.map((d, index) => (
+                <div className="du-day" key={d.day} title={`${d.day} · ${calls(d)} calls · ${count(d.tokens)} tokens`}>
+                  <span>{index ? d.day.slice(5) : "Today"}</span>
+                  <div aria-hidden="true"><i style={{ width: `${100 * d.tokens / peak}%` }} /></div>
+                  <b>{count(d.tokens)}</b><span>{costText(d)}</span>
+                </div>
+              ))}</div>
+            </>}
+            <h3>By model · {period === 1 ? "today" : `${period} days`}</h3>
+            {report.models.map(model => <ModelUsage key={model.key} model={model} rates={settings.usageRates[model.key]} onRate={setRate} />)}
+          </>}
+          <details className="du-budget">
+            <summary>Daily alerts · {costText(report.today)} today</summary>
+            <p className="du-note">Visual alerts only, based on known USD amounts. Enter 0 to disable a threshold.</p>
+            <form className="du-fields" onSubmit={event => {
+              event.preventDefault();
+              const form = new FormData(event.currentTarget);
+              save({ usageWarn: threshold(form.get("warn")), usageLimit: threshold(form.get("limit")) });
+            }}>
+              <label>Warn at $<input type="number" name="warn" min="0" step="any" required defaultValue={usageWarn} /></label>
+              <label>Limit at $<input type="number" name="limit" min="0" step="any" required defaultValue={usageLimit} /></label>
+              <button>Save alerts</button>
+            </form>
+          </details>
+        </>}
       </div>
     </div>
   );

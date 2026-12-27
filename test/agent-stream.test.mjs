@@ -25,7 +25,7 @@ test("SSE parser: multi-line data and non-JSON payloads", () => {
   assert.deepEqual(got, [{ event: "message", data: "a\nb" }, { event: "x", data: "{bad" }]);
 });
 
-test("turn reducer: a full successful run with tools and reasoning", () => {
+test("turn reducer: a full run keeps public commentary but drops hidden progress", () => {
   const evs = [
     ["run.started", { run_id: "run_1", user_message: { content: "hi" } }],
     ["message.started", { message: { id: "m" } }],
@@ -36,6 +36,8 @@ test("turn reducer: a full successful run with tools and reasoning", () => {
     ["tool.started", { tool_name: "read_file", preview: "a.txt" }],
     ["tool.failed", { tool_name: "read_file", preview: "a.txt" }],
     ["assistant.commentary", { text: "checking files" }],
+    ["assistant.delta", { channel: "analysis", delta: "not public" }],
+    ["assistant.delta", { hidden: true, delta: "hidden" }],
     ["assistant.delta", { delta: "Hel" }],
     ["assistant.delta", { delta: "lo" }],
     ["assistant.completed", { content: "Hello!" }],
@@ -49,7 +51,7 @@ test("turn reducer: a full successful run with tools and reasoning", () => {
   assert.equal(s.final, "Hello!");
   assert.equal(s.status, "completed");
   assert.equal(s.live, false);
-  assert.deepEqual(s.transcript, ["💭 let me look", "checking files"]);
+  assert.deepEqual(s.transcript, ["checking files"]);
   // Started tool entries are replaced in place by their outcome.
   const tools = s.entries.filter(e => e.text.startsWith("terminal") || e.text.startsWith("read_file"));
   assert.deepEqual(tools.map(e => e.icon), ["✓", "✕"]);
