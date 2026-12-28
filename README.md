@@ -52,7 +52,9 @@ Start with **Hermes** and **Code** side by side. Click a sidebar item or press *
 
 ## Find model prices
 
-Open **Usage → Find prices**. The app downloads the public models.dev catalog and matches provider and model IDs locally. It refreshes estimates for the last 30 days, including separate cache reads and writes. Choose a period to see totals, daily values and individual models. Edit manual rates below a model; clear a field to use the listed rate again.
+Open **Usage → Find prices**. The app downloads the public models.dev catalog and matches provider and model IDs locally. It refreshes estimates for the last 30 days, including separate cache reads and writes. Choose a period to see totals, daily values and individual models.
+
+Manual fields take **USD per million tokens**, not token counts. For example, enter `0.40` for a cache read price of $0.40 per million. Blank uses the listed price; `0` means free. The app ignores saved manual prices outside $0–$10,000 per million and uses listed prices when available. **Reset manual rates** clears only that model’s overrides.
 
 Hermes amounts win over estimates. Subscription usage such as OpenAI Codex stays **Included**. Its **API equivalent** is a comparison, not a bill, and does not count toward daily alerts. List prices are current base rates, not historical invoices or long-context tiers. Missing amounts remain unknown, not free.
 

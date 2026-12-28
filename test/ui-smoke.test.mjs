@@ -42,6 +42,7 @@ function fixtureHome({ setupDone = true } = {}) {
   fs.writeFileSync(path.join(proj, "README.md"), "# demo\n");
   fs.writeFileSync(path.join(home, ".hermes-mission-control.json"), JSON.stringify({
     setupDone, lastProject: proj, recentProjects: [proj],
+    usageRates: { [JSON.stringify(['openai-codex', 'gpt-demo-900k'])]: { input: 2000000 } },
   }));
   return home;
 }
@@ -122,6 +123,7 @@ test("ui smoke: every panel renders without console errors", { skip, timeout: 12
         const equivalent = `document.querySelector('.du-equivalent b').textContent`;
         const setManual = value => js(`(() => {
           const model = [...document.querySelectorAll('.du-model')].find(el => el.querySelector('strong').textContent === 'gpt-demo');
+          model.querySelector('details').open = true;
           model.querySelector('input[name=input]').value = ${JSON.stringify(value)};
           model.querySelector('form').requestSubmit();
         })()`);
@@ -144,9 +146,16 @@ test("ui smoke: every panel renders without console errors", { skip, timeout: 12
             return response;
           };
         })()`);
+        assert.equal(await js(equivalent), '—', 'stale token count cannot become a price');
+        assert.ok(await js(`!!document.querySelector('.du-invalid-rate')`));
         await click('.du-find');
         await until(`${spend} === '≈$2.00'`, 'list price spend');
         assert.equal(await js(equivalent), '≈$4.00');
+        await click('.du-reset');
+        await until(`!document.querySelector('.du-invalid-rate') && !document.querySelector('.du-model input[name=input]').value`, 'clear stale override');
+        await setManual('2000000');
+        assert.ok(await js(`document.querySelector('.du-model details[open] input[name=input]').validity.rangeOverflow`));
+        assert.equal(await js(spend), '≈$2.00', 'reject a new token count');
         await setManual('3');
         await until(`${spend} === '≈$3.00'`, 'manual price wins');
         await click('.du-find');
@@ -162,6 +171,7 @@ test("ui smoke: every panel renders without console errors", { skip, timeout: 12
         await until(`${spend} === '≈$4.00'`, 'new lookup after reopening');
         await js(`window.finishOldLookup()`);
         await reopenUsage(); // Read saved prices, not just the current component's state.
+        assert.equal(await js(`!!document.querySelector('.du-invalid-rate, .du-reset')`), false, 'reset survives reopening');
         assert.equal(await js(spend), '≈$4.00');
         assert.equal(await js(equivalent), '≈$8.00');
       }

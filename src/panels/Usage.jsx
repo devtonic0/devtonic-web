@@ -3,7 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { bus, loadSettings, saveSettings } from "../store.js";
 import {
   USAGE_READER, buckets, costText, dailyAlert, equivalentText, parseUsageLog, summarizeUsage,
-  threshold, usagePaths, usageWindow,
+  MAX_MANUAL_RATE, threshold, usagePaths, usageWindow, validManualRate,
 } from "./usage-data.mjs";
 import { discoverRates } from "./usage-prices.mjs";
 import "./usage.css";
@@ -60,6 +60,7 @@ async function readUsage(now) {
 }
 
 function ModelUsage({ model, rates, found, onRate }) {
+  const invalid = Object.values(rates ?? {}).some(value => !validManualRate(value));
   return (
     <article className="du-model">
       <div className="du-line"><strong>{model.model}</strong><b>{costText(model)}</b></div>
@@ -68,10 +69,14 @@ function ModelUsage({ model, rates, found, onRate }) {
       <div className="du-breakdown">
         {Object.entries(buckets).map(([field, label]) => <span key={field}>{label} <b>{count(model[field])}</b></span>)}
       </div>
+      {model.needsRates && invalid && <p className="du-message warn du-invalid-rate" role="status">
+        Invalid manual prices ignored. Choose Find prices for listed rates or enter USD per million tokens, not counts.
+      </p>}
+      {model.needsRates && rates && <button className="du-reset" onClick={() => onRate(model.key, {})}>Reset manual rates</button>}
       {model.needsRates && <details>
-        <summary>{rates ? "Edit estimate" : found ? "View or override rates" : "Set rates manually"}</summary>
-        <p className="du-note">USD per million tokens. Blank uses the listed rate, if available. Recorded amounts always take precedence.</p>
-        <form className="du-fields" onSubmit={event => {
+        <summary>{rates ? "Edit manual prices" : found ? "View or override rates" : "Set rates manually"}</summary>
+        <p className="du-note">Enter prices in USD per million tokens, not token counts. Blank uses the listed rate. Recorded amounts take precedence.</p>
+        <form className="du-fields" key={JSON.stringify(rates)} autoComplete="off" onSubmit={event => {
           event.preventDefault();
           const values = {};
           for (const [field, value] of new FormData(event.currentTarget)) {
@@ -79,8 +84,9 @@ function ModelUsage({ model, rates, found, onRate }) {
           }
           onRate(model.key, values);
         }}>
-          {Object.entries(buckets).map(([field, label]) => <label key={field}>{label}
-            <input type="number" name={field} min="0" step="any" placeholder={found?.[field] ?? "—"} defaultValue={rates?.[field] ?? ""} />
+          {Object.entries(buckets).map(([field, label]) => <label key={field}>{label} ($/1M)
+            <input type="number" name={field} min="0" max={MAX_MANUAL_RATE} step="any" placeholder={found?.[field] ?? "—"}
+              defaultValue={validManualRate(rates?.[field]) ? rates[field] : ""} />
             {found?.[field] != null && <span>Listed: ${found[field]}</span>}
           </label>)}
           <button>Apply rates</button>
