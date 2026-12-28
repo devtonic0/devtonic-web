@@ -105,7 +105,7 @@ The bridge listens on IPv4 loopback only and checks the Host and any Origin befo
 
 ## Usage pricing
 
-`src/panels/usage-prices.mjs` downloads the public models.dev index on demand without credentials, referrer, usage data or model IDs. `usageCatalog` in local settings stores only matching USD-per-million rates and their retrieval time. A failed request keeps prior rates. `usage-data.mjs` applies explicit `usageRates` fields over catalog fields without altering recorded amounts. It requires rates for all used buckets and separates subscription equivalents from spend. No inferred per-call context tiers, private discounts or request fees are included.
+`src/panels/usage-prices.mjs` downloads the public models.dev index on demand without credentials, referrer, usage data or model IDs. `usageCatalog` in local settings stores only matching USD-per-million rates and their retrieval time. A failed request keeps prior rates. `usage-data.mjs` applies valid `usageRates` fields over catalog fields without altering recorded amounts. The manual price guard ($0–$10,000 per million) applies to saved overrides as well as new inputs, not to spend or alert thresholds. Invalid fields fall back independently to listed prices. It requires rates for all used buckets and separates subscription equivalents from spend. No inferred per-call context tiers, private discounts or request fees are included.
 
 ## Known v0 compromises
 

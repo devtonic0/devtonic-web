@@ -144,12 +144,18 @@ export const rateKey = ({ provider, model }) => JSON.stringify([provider, model]
 export const buckets = { input: "Fresh input", output: "Output", read: "Cache read", write: "Cache write" };
 const validMoney = value => Number.isFinite(value) && value >= 0;
 
-function estimateCost(row, rates) {
+// Guard manual USD/1M entries (including older settings), not recorded USD,
+// published prices or budgets. $10,000 per million is one cent per token.
+export const MAX_MANUAL_RATE = 10_000;
+export const validManualRate = value => validMoney(value) && value <= MAX_MANUAL_RATE;
+
+function estimateCost(row, manual, listed) {
   let amount = 0;
   for (const field of Object.keys(buckets)) {
     if (!row[field]) continue;
-    if (!validMoney(rates?.[field])) return null;
-    amount += row[field] * rates[field] / 1e6;
+    const rate = validManualRate(manual?.[field]) ? manual[field] : listed?.[field];
+    if (!validMoney(rate)) return null;
+    amount += row[field] * rate / 1e6;
   }
   return validMoney(amount) && row.input + row.output + row.read + row.write > 0 ? amount : null;
 }
@@ -178,7 +184,7 @@ export function summarizeUsage(rows, keys, rates = {}, catalog = {}) {
     // A zero subscription estimate is a default, not a recorded API equivalent.
     const estimate = row.kind === "estimated" || row.kind === "included";
     const recorded = actual || (estimate && validMoney(row.amount) && (!included || row.amount > 0));
-    const amount = recorded ? row.amount : estimateCost(row, { ...catalog?.[key], ...rates?.[key] });
+    const amount = recorded ? row.amount : estimateCost(row, rates?.[key], catalog?.[key]);
     for (const stats of [day, total, models.get(key)]) {
       for (const field of Object.keys(buckets)) stats[field] += row[field];
       stats.tokens += row.input + row.output + row.read + row.write;

@@ -41,6 +41,34 @@ test("use manual fields before catalog rates; recorded totals and explicit zero 
   assert.deepEqual(rates[rateKey(row)], { input: 2, output: 10, read: .5, write: 3 });
 });
 
+test("counts saved as unit prices cannot inflate a plan equivalent or trigger alerts", () => {
+  const usage = { ...codex, input: 2e6, output: 1e6, read: 100e6, write: 0 };
+  const key = rateKey(usage);
+  const manual = { [key]: { input: 2e6, output: 1e6, read: 100e6 } };
+  const rates = matchRates([usage], catalog);
+  assert.equal(summarizeUsage([usage], keys, manual).total.equivalent, null);
+  const report = summarizeUsage([usage], keys, manual, rates);
+  for (const stats of [report.total, report.today, report.models[0]]) {
+    assert.equal(stats.equivalent, 64);
+    assert.equal(stats.missingEquivalent, false);
+    assert.equal(costText(stats), "Included");
+    assert.equal(dailyAlert(stats, 1, 2), "");
+  }
+  assert.equal(manual[key].read, 100e6); // Calculating must not edit settings.
+});
+
+test("only invalid overrides fall back; the price limit is not a cap on charges or budgets", () => {
+  const key = rateKey(row);
+  const manual = { [key]: { input: 0, output: 10000, read: 10001, write: 1 } };
+  const recorded = { ...row, kind: "actual", amount: 25000 };
+  const { total } = summarizeUsage([row, recorded], keys, manual, matchRates([row], catalog));
+  assert.equal(total.amount, 35001.5);
+  assert.equal(dailyAlert(total, 35000, 40000), "warn");
+  const missing = summarizeUsage([row, recorded], keys, manual).total;
+  assert.equal(missing.amount, 25000);
+  assert.equal(missing.unknown, 1);
+});
+
 test("subscription equivalents are separate from charges and alerts, including legacy Codex rows", () => {
   const rates = matchRates([codex], catalog);
   const legacy = { ...codex, kind: "unknown", day: keys[1] };
