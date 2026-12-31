@@ -1,0 +1,12 @@
+.conversation .chat-scroll { overscroll-behavior:contain; overflow-anchor:none }
+.conversation .chat-log { display:flow-root; position:relative; min-width:0 }
+.conversation .chat-log:has(.welcome) { display:flex; flex:1 }
+.conversation .chat-log > .msg:last-child { margin-bottom:6px }
+.conversation .welcome { min-width:0 }
+/* Keep the jump control above the composer without resizing the viewport. */
+.conversation .chat-jump { position:relative; flex:none; height:0; z-index:1 }
+.conversation .chat-jump button {
+  position:absolute; bottom:8px; left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:5px;
+  background:var(--panel); color:var(--ink); border:1px solid var(--border2); border-radius:16px; box-shadow:0 2px 10px #0002;
+}
+.conversation .chat-jump button:hover { color:var(--accent) }

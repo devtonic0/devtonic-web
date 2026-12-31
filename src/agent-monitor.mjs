@@ -26,14 +26,33 @@ function chatView({ root, session, view, activity, waiting, replying }) {
 export function createAgentMonitor() {
   const listeners = new Set();
   const empty = { turn:null, items:[], paused:false };
-  let chat = empty, workers = [];
-  let snapshot = { ...empty, workers:[] };
+  let chat = empty, workers = [], runs = [];
+  let snapshot = { ...empty, workers:[], workerRuns:[] };
   function update() {
-    snapshot = { ...chat, workers:workers.filter(w => w.root && w.root === chat.root) };
+    const inProject = w => w.root && w.root === chat.root;
+    snapshot = { ...chat, workers:workers.filter(inProject), workerRuns:runs.filter(inProject) };
     for (const notify of listeners) notify();
   }
   return {
     getSnapshot:() => snapshot,
+    // The Workers directory list is global; never join on a reusable ID alone.
+    workerDetail({ id, pid, started, alive, report }, expected) {
+      if (expected) {
+        if (!Number.isSafeInteger(expected.pid) || expected.pid <= 0 || String(pid) !== String(expected.pid)) return;
+        if (!Number.isSafeInteger(started) || started <= 0 || started >= 1e11 || started !== expected.start) return;
+        if (report && (report.fix_id !== id || report.workdir !== expected.root)) return;
+        // Terminal state can precede a complete report. Keep the link, not the previous result.
+        if (!alive && typeof report?.ok !== 'boolean') return;
+      }
+      const run = snapshot.workerRuns.find(run => run.id === id && run.pid === Number(pid) &&
+        run.start === (started || null) && (!expected || run.root === expected.root));
+      if (expected && alive && !['Starting', 'Running'].includes(run?.status)) return;
+      if (expected && report && report.started_at !== started) {
+        // A reused directory can retain this project's previous report until the new run finishes.
+        if (alive !== true || !Number.isSafeInteger(report.started_at) || report.started_at <= 0 || report.started_at >= started) return;
+      }
+      return run;
+    },
     subscribe(notify) {
       listeners.add(notify);
       return () => listeners.delete(notify);
@@ -42,11 +61,15 @@ export function createAgentMonitor() {
       chat = current ? chatView(current) : empty;
       update();
     },
-    publishWorkers(rows) {
+    publishWorkers(rows, checklists = []) {
       const next = rows.map(({ root, id, startedAt, status }) => ({ root, id, startedAt, status }));
-      if (next.length === workers.length && next.every((w, i) => w.root === workers[i].root &&
+      if (checklists.length === runs.length && checklists.every((r, i) => r.root === runs[i].root &&
+          r.id === runs[i].id && r.pid === runs[i].pid && r.start === runs[i].start &&
+          r.status === runs[i].status && r.tasks === runs[i].tasks) &&
+          next.length === workers.length && next.every((w, i) => w.root === workers[i].root &&
           w.id === workers[i].id && w.startedAt === workers[i].startedAt && w.status === workers[i].status)) return;
       workers = next;
+      runs = checklists;
       update();
     },
   };

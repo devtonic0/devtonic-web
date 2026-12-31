@@ -254,7 +254,9 @@ test('workspace: move a running turn, restore drafts, route worker after reload 
   const git = (...args) => execFileSync('git', ['-C',root,'-c','user.name=Test','-c','user.email=test@example.org',...args]);
   git('init','-q');
   fs.writeFileSync(path.join(root,'color.js'),'original\n');
-  git('add','color.js'); git('commit','-qm','fixture');
+  const source = '#!/usr/bin/env python3\ngreeting_label = "Hello"\nvalue = ';
+  fs.writeFileSync(path.join(root,'example'),source);
+  git('add','color.js','example'); git('commit','-qm','fixture');
   const worker = path.join(home,'.hermes','fix-workers','QA-JOB');
   fs.mkdirSync(worker,{recursive:true});
   const cli = path.join(home,'hermes');
@@ -339,6 +341,11 @@ setTimeout(()=>process.exit(1),30000).unref();
   const until = (expr,label,timeout=6000)=>waitFor(()=>js(expr),{label,timeout,interval:80});
   const select = selector => `document.querySelector(${JSON.stringify(selector)})`;
   const click = async selector => { await js(`${select(selector)}.click()`); await wait(100); };
+  const shot = async name => {
+    if (!process.env.DEVTONIC_TEST_IMAGES) return;
+    const { data } = await send('Page.captureScreenshot', { format:'png' });
+    fs.writeFileSync(path.join(process.env.DEVTONIC_TEST_IMAGES, `${name}.png`), Buffer.from(data, 'base64'));
+  };
   const find = async (name, project=false) => {
     if (project) await click('.project-switch');
     else await send('Input.dispatchKeyEvent',{type:'keyDown',key:'k',code:'KeyK',modifiers:2});
@@ -381,6 +388,19 @@ setTimeout(()=>process.exit(1),30000).unref();
   await load(true);
   const split=['Hermes','Code,Terminal,Git'];
   assert.deepEqual(await groups(),split);
+  const sidebar = () => js(`Array.from(document.querySelectorAll('.rail nav [aria-expanded]'), b =>
+    [b.getAttribute('aria-label'), b.getAttribute('aria-expanded'), document.getElementById(b.getAttribute('aria-controls')).hidden])`);
+  assert.deepEqual(await sidebar(), [['Workspace','true',false], ['Project','false',true]], 'fresh sidebar groups');
+  await shot('sidebar');
+  assert.ok(await js(`!!document.querySelector('#sidebar-Workspace .module-drag:has([data-panel=tasks]) + .module-drag [data-panel=workers]')`));
+  await click('.identity button');
+  await click('[aria-controls=sidebar-Workspace]');
+  assert.deepEqual(await js(`['.rail.compact [aria-controls=sidebar-Workspace]', '[data-panel=chat]', '.chat-input']
+    .map(s => !!document.querySelector(s).offsetWidth)`), [true, false, true], 'compact toggle hides links, not chat');
+  await click('[aria-controls=sidebar-Project]');
+  assert.deepEqual(await sidebar(), [['Workspace','false',true], ['Project','true',false]]);
+  await click('[aria-controls=sidebar-Workspace]');
+  await click('.identity button');
   assert.equal(await js(`!!document.querySelector('.term-input')`),false);
   await click('.editor-start button');
   assert.ok(await js(`document.activeElement.matches('.tree-search input')`));
@@ -426,7 +446,11 @@ setTimeout(()=>process.exit(1),30000).unref();
   await find('demo-project',true);assert.equal(await draft(),'Keep this draft');
   await choose('Other'); await load(false);
   assert.deepEqual(await groups(),moved);
+  assert.deepEqual(await sidebar(), [['Workspace','true',false], ['Project','true',false]], 'saved group choices survive reload');
   assert.doesNotMatch(await js(chat),/QA-JOB/);
+  const identity = {fix_id:'QA-JOB',started_at:123,workdir:root};
+  fs.writeFileSync(path.join(worker,'tasks.json'),JSON.stringify({...identity,
+    todos:[{id:'layout',content:'Check panel layout',status:'in_progress'}]}));
   fs.writeFileSync(path.join(root,'job.js'),'workerFixtureLine\n');
   fs.writeFileSync(path.join(root,'job2.js'),'secondWorkerFile\n' + 'line\n'.repeat(350));
 
@@ -435,15 +459,44 @@ setTimeout(()=>process.exit(1),30000).unref();
   await click('.agent-worker');
   await click(`${tab('tasks')} .dock-tab-close-btn`);
   await until(`document.querySelector('.worker-detail .live-patch')?.textContent.includes('secondWorkerFile')`, 'live worker changes');
+  await until(`document.querySelector('.worker-detail [data-worker-checklist]')?.textContent.includes('Check panel layout')`, 'live worker checklist');
+  await click('[data-panel=plan]');
+  await until(`document.querySelector('#plan [data-worker-checklist]')?.innerText.includes('Check panel layout')`, 'project worker checklist in Tasks');
+  assert.doesNotMatch(await js(`document.querySelector('.prompt-tasks').textContent`), /Check panel layout/);
+  await click(`${tab('plan')} .dock-tab-close-btn`);
   await click(`${tab('workers')} .dock-tab-close-btn`);
   git('add','job.js','job2.js'); git('commit','-qm','worker');
   fs.writeFileSync(path.join(worker,'state'),'done rc=0');
-  fs.writeFileSync(path.join(worker,'report.json'),JSON.stringify({fix_id:'QA-JOB',rc:0,ok:true,summary:'Worker checks passed.',workdir:root,started_at:123,duration_s:9}));
+  // Only the new renderer should consume the report: checklists stay in memory.
   await load(false);
+  fs.writeFileSync(path.join(worker,'report.json'),JSON.stringify({...identity,rc:0,ok:true,summary:'Worker checks passed.',duration_s:9,
+    todos:[{id:'layout',content:'Verified panel layout',status:'completed'}]}));
   await waitFor(()=>fs.readFileSync(settings,'utf8').includes('Worker checks passed.'),{label:'background delivery'});
   assert.doesNotMatch(await js(chat),/Worker checks passed/);
   await choose('Original');
   assert.equal((await js(chat)).match(/Worker checks passed/g)?.length,1);
+  // Simulate delayed layout inside an existing message, without a new React render.
+  const bubble = `document.querySelector('.worker-message.finished .bubble')`;
+  const atEnd = `((el) => el.scrollHeight > el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop < 2)(document.querySelector('.chat-scroll'))`;
+  await js(`${bubble}.style.minHeight = '1600px'`);
+  await until(atEnd, 'follow a growing worker message');
+  await js(`document.querySelector('.chat-scroll').scrollTop = 0`);
+  await until(`!!document.querySelector('[data-action=chat-latest]')?.offsetWidth`, 'pause on scrollback');
+  await js(`${bubble}.style.minHeight = '2100px'; new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+  assert.equal(await js(`document.querySelector('.chat-scroll').scrollTop`), 0, 'preserve scrollback');
+  // Reading the worker result must survive a late diff above the viewport.
+  const earlier = `document.querySelector('.worker-message.started .bubble')`;
+  const relativeTop = `${bubble}.querySelector('p').getBoundingClientRect().top - document.querySelector('.chat-scroll').getBoundingClientRect().top`;
+  const painted = `new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`;
+  await js(`document.querySelector('.chat-scroll').scrollTop += (${relativeTop}) - 12; ${painted}`);
+  const beforeTop = await js(relativeTop);
+  assert.ok(Math.abs(beforeTop - 12) < 2, 'the result is at the top of the viewport');
+  await js(`${earlier}.style.minHeight = '650px'; ${painted}`);
+  assert.ok(Math.abs(await js(relativeTop) - beforeTop) < 2, 'keep the visible paragraph in place after earlier content grows');
+  await js(`${earlier}.style.removeProperty('min-height'); ${painted}`);
+  await click('[data-action=chat-latest]');
+  await until(atEnd, 'return to latest');
+  await js(`${bubble}.style.removeProperty('min-height')`);
   await drag(`${pane('chat')} .pane-grip`,pane('code'),.93,.5);
   assert.deepEqual(await groups(),[...moved].reverse());
   await click('[title="Undo layout change"]');
@@ -457,6 +510,7 @@ setTimeout(()=>process.exit(1),30000).unref();
   await click('.worker-link');
   await until(`document.querySelector('.worker-detail-head b')?.innerText==='QA-JOB'`,'worker details');
   await until(`!!document.querySelector('.worker-detail-head .worker-badge.ok')`, 'finished worker status');
+  await until(`document.querySelector('.worker-detail [data-worker-checklist]')?.innerText.includes('Verified panel layout')`, 'final worker checklist');
   await click('[title="Switch to light theme"]'); await click('[title="Collapse sidebar"]');
   await load(false);
   assert.ok(await js(`document.documentElement.dataset.theme==='light' && !!document.querySelector('.rail.compact')`));
@@ -519,10 +573,7 @@ setTimeout(()=>process.exit(1),30000).unref();
   assert.ok(await js(`['.agent-steps .in_progress svg','.agent-steps .pending svg','.agent-dots i'].every(selector =>
     document.querySelector('.agents-panel').querySelector(selector).getAnimations().length > 0) || matchMedia('(prefers-reduced-motion: reduce)').matches`));
   await until(`document.querySelector('.agent-turn .agent-elapsed')?.textContent !== '00:00'`, 'live elapsed clock');
-  if (process.env.DEVTONIC_TEST_IMAGES) {
-    const { data } = await send('Page.captureScreenshot', { format:'png' });
-    fs.writeFileSync(path.join(process.env.DEVTONIC_TEST_IMAGES, 'agents-web.png'), Buffer.from(data, 'base64'));
-  }
+  await shot('agents-web');
   assert.equal(await js(`document.querySelector('[data-panel=tasks]').getAttribute('aria-label')`),'Agents');
   assert.equal(await js(`document.querySelector('[data-panel=plan]')?.getAttribute('aria-label')`),'Tasks');
   assert.ok(fs.existsSync(path.join(worker,'has-guidance')), 'request a new plan for this prompt');
@@ -531,10 +582,7 @@ setTimeout(()=>process.exit(1),30000).unref();
   const taskText = () => js(`document.querySelector('.prompt-tasks').innerText`);
   assert.doesNotMatch(await taskText(), /Check the form on mobile|Check keyboard navigation first|QA-JOB|Read src|ship it/);
   assert.deepEqual(await js(`[...document.querySelectorAll('.prompt-tasks li')].map(el=>el.className)`), ['completed','in_progress','pending']);
-  if (process.env.DEVTONIC_TEST_IMAGES) {
-    const {data} = await send('Page.captureScreenshot', {format:'png'});
-    fs.writeFileSync(path.join(process.env.DEVTONIC_TEST_IMAGES, 'prompt-tasks.png'), Buffer.from(data,'base64'));
-  }
+  await shot('prompt-tasks');
   fs.writeFileSync(path.join(worker,'advance'),'1');
   await until(`document.querySelector('.prompt-tasks [role=progressbar]')?.getAttribute('aria-valuenow')==='2'`, 'advance live plan');
   assert.equal(await js(`document.querySelectorAll('.prompt-tasks li.completed').length`), 2);
@@ -574,6 +622,30 @@ setTimeout(()=>process.exit(1),30000).unref();
   await click(`${tab('schedules')} .dock-tab-close-btn`);
   await click(`${tab('tasks')} .dock-tab-close-btn`);
   await click('[data-panel=chat]');
+
+  await click('[data-panel=code]');
+  await js(`[...document.querySelectorAll('#code .ft-item')].find(el => el.textContent.trim() === 'example').click()`);
+  await until(`document.querySelector('.code-language')?.textContent.includes('Python') && !!document.querySelector('.cm-lint-marker-error') && !!document.querySelector('.code-problems:enabled')`, 'extensionless Python syntax error');
+  await click('.code-problems');
+  // A point error can put the selection directly on the line's element.
+  await until(`document.activeElement.matches('.cm-content') && document.querySelector('#code .cm-activeLine')?.textContent === 'value = ' && document.querySelector('.cm-tooltip-lint')?.innerText.includes('Line 3')`, 'jump to the broken line');
+  await send('Input.insertText',{text:'greet'});
+  await until(`document.querySelector('.cm-tooltip-autocomplete [aria-selected=true] .cm-completionLabel')?.textContent === 'greeting_label' && getComputedStyle(document.querySelector('[aria-selected=true] .cm-completion-tab')).visibility === 'visible'`, 'local Tab prediction');
+  await shot('local-prediction');
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+  await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+  await until(`document.querySelector('.cm-content')?.textContent.endsWith('value = greeting_label') && !document.querySelector('.cm-lint-marker-error')`, 'Tab completes and the error clears');
+  // A dark highlighter on a light canvas makes strings almost invisible.
+  const stringColor = () => js(`getComputedStyle([...document.querySelectorAll('#code .cm-line span')].find(el => el.textContent.includes('Hello'))).color`);
+  const light = await stringColor();
+  await click('[title="Switch to dark theme"]');
+  assert.notEqual(await stringColor(), light, 'syntax colors follow the workspace theme');
+  await click('[title="Switch to light theme"]');
+  assert.equal(await stringColor(), light);
+  assert.ok(await js(`!!document.querySelector('#code .dirty-dot')`), 'theme switch preserves unsaved edits');
+  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'s',code:'KeyS',modifiers:2,windowsVirtualKeyCode:83});
+  await until(`!document.querySelector('#code .dirty-dot')`, 'save editor change');
+  assert.equal(fs.readFileSync(path.join(root,'example'),'utf8'),source+'greeting_label');
 
   await find('another-project',true);
   await until(`!document.querySelector('#review')?.innerText.includes('workerFixtureLine')`, 'clear the previous project review');

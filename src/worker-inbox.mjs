@@ -1,5 +1,6 @@
 import { scanWorkerReports } from './platform/worker-reports.js';
 import { redactSecretText } from './secret-requests.mjs';
+import { createWorkerChecklists, maxTaskBytes, workerTasks } from './worker-checklist.mjs';
 
 // A detached worker outlives its foreground turn. Worker names can be reused;
 // bind a dispatch receipt to a verified PID, then to the runner's start time.
@@ -14,6 +15,8 @@ export function createWorkerInbox({ directory, fsp, path, load, save, deliver, n
   // Status is transient. Do not persist process state or revive a stale
   // 'running' badge on restart before checking the worker's identity.
   const status = new WeakMap();
+  const checklists = createWorkerChecklists();
+  let workerDirs;
   function publish() {
     if (!onActivity) return;
     const rows = [];
@@ -21,7 +24,7 @@ export function createWorkerInbox({ directory, fsp, path, load, save, deliver, n
       if (!status.has(run) || run.warned) continue;
       rows.push({ id, root:run.target.root, startedAt:run.start ? run.start * 1000 : null, status:status.get(run) });
     }
-    onActivity(rows);
+    onActivity(rows, checklists.snapshot(pending, status));
   }
   const snapshot = () => ({ pendingWorkers: pending, workerReportsSeen: seen });
   async function read(id, file) {
@@ -33,12 +36,40 @@ export function createWorkerInbox({ directory, fsp, path, load, save, deliver, n
     if (!Number.isSafeInteger(pid) || pid < 1 || Number(owner) !== pid) return null;
     return { pid, start: Number(started) || null };
   }
+  async function readChecklist(id, run, report) {
+    if (!onActivity || !Number.isSafeInteger(run.start) || run.start <= 0 || run.start >= 1e11) return;
+    try {
+      // The bridge exposes Dirents, not lstat. Ignore links and non-files.
+      const dirs = await (workerDirs ??= fsp.readdir(directory, { withFileTypes:true }));
+      if (!dirs.some(d => d.name === id && d.isDirectory())) return;
+      const dir = path.join(directory, id);
+      const files = await fsp.readdir(dir, { withFileTypes:true });
+      const regular = name => files.some(f => f.name === name && f.isFile());
+      if (!regular('worker.pid') || !regular('started') || !regular(report ? 'report.json' : 'tasks.json')) return;
+      let rows = workerTasks(report, id, run);
+      if (!rows && regular('tasks.json')) {
+        try {
+          const file = path.join(dir, 'tasks.json');
+          const stat = await fsp.stat(file);
+          if (stat.isFile() && stat.nlink === 1 && stat.size <= maxTaskBytes) {
+            const text = fsp.readTail ? await fsp.readTail(file, maxTaskBytes + 1) : await fsp.readFile(file, 'utf8');
+            if (text.length <= maxTaskBytes) rows = workerTasks(JSON.parse(text), id, run);
+          }
+        } catch { /* A missing or partial file never clears the last snapshot. */ }
+      }
+      // A slow bridge read can span reuse of the directory.
+      const [pid, start] = await Promise.all([read(id, 'worker.pid'), read(id, 'started')]);
+      if (pid !== String(run.pid) || start !== String(run.start)) return false;
+      checklists.update(id, run, rows, report);
+    } catch { /* Optional progress must never block report delivery. */ }
+  }
   async function started(target, { id, pid }) {
     if (!validId(id)) return;
     const run = await identity(id, pid);
     if (!run || (run.start && seen[id]?.start === run.start)) return;
     if (pending[id]?.pid === pid && (!pending[id].start || pending[id].start === run.start)) return;
     pending[id] = { target, ...run, reviewId:beginReview?.(target.root) };
+    checklists.forget(id);
     missingSince.delete(id);
     deliver(target, { who: 'worker', workerId: id, status: 'started',
       text: `Started ${id} in the background. Its result will appear in this chat.` }, snapshot());
@@ -47,9 +78,17 @@ export function createWorkerInbox({ directory, fsp, path, load, save, deliver, n
   }
 
   async function checkMissing(id, run) {
-    if (run.warned) return;
     const [owner, state] = await Promise.all([identity(id, run.pid), read(id, 'state')]);
     const matches = owner && (!run.start || run.start === owner.start);
+    if (matches && await readChecklist(id, run) === false) {
+      status.delete(run);
+      return;
+    }
+    if (run.warned) {
+      if (matches) status.set(run, 'Report overdue');
+      else status.delete(run);
+      return;
+    }
     if (matches && state === 'running' && await alive(run.pid)) {
       status.set(run, run.start ? 'Running' : 'Starting');
       missingSince.delete(id);
@@ -67,6 +106,7 @@ export function createWorkerInbox({ directory, fsp, path, load, save, deliver, n
   }
 
   async function poll() {
+    workerDirs = null;
     let changed = firstInstall;
     const stamps = {};
     for (const [id, value] of Object.entries(seen)) {
@@ -79,18 +119,21 @@ export function createWorkerInbox({ directory, fsp, path, load, save, deliver, n
       if (!validId(id) || run.start) continue;
       // The dispatcher can return before the runner has written `started`.
       const owner = await identity(id, run.pid);
-      if (owner?.start) { run.start = owner.start; changed = true; }
+      if (owner?.start && owner.start !== seen[id]?.start) { run.start = owner.start; changed = true; }
     }
     for (const { id, report } of scan.reports) {
       if (!validId(id) || report.fix_id !== id || typeof report.ok !== 'boolean' ||
           !Number.isFinite(report.started_at) || report.started_at <= 0) continue;
       const run = pending[id];
       if (run && (!run.start || report.started_at < run.start)) continue;
+      // A conflicting project must not consume the receipt or its review.
+      if (run?.start === report.started_at && report.workdir != null && report.workdir !== run.target.root) continue;
       const previous = seen[id];
       seen[id] = { stamp: scan.seen[id], start: report.started_at };
       changed = true;
       if (previous?.start === report.started_at) continue;
       const matched = run?.start === report.started_at;
+      if (!matched) checklists.forget(id);
       // Untracked jobs may only fall back to a known conversation for the
       // report's project, never whatever happens to be on screen.
       const root = report.workdir;
@@ -111,6 +154,7 @@ export function createWorkerInbox({ directory, fsp, path, load, save, deliver, n
         throw error;
       }
       notify(id, status, text);
+      if (matched) await readChecklist(id, run, report);
     }
     await Promise.all(Object.entries(pending).filter(([id]) => validId(id)).map(([id, run]) => checkMissing(id, run)));
     if (changed) save(snapshot());
