@@ -41,6 +41,9 @@ The bridge looks for the agent CLI in this order: the `DEVTONIC_HERMES` env var 
 
 Start with **Hermes** and **Code** side by side. Click a sidebar item or press **Ctrl/⌘ K** to search all panels and actions. Use the project button to switch folders, create a project or rescan it. Collapse the sidebar or toggle the light/dark theme with its icon buttons.
 
+- Select **Workspace** or **Project** to fold just that group. Project starts folded. Both sidebar widths remember your choices, and the finder can still open hidden tools. [Compare the layouts](docs/images/sidebar.png).
+- Chat follows new replies, activity and worker reports. Scroll up to read without losing your place. Select **Latest** or scroll to the bottom to follow again.
+- **Code** looks at the filename and contents to identify the language, including scripts without an extension. Select the syntax error count to jump to an error. **Tab** accepts a displayed local suggestion and **Esc** dismisses it. Suggestions use the open document and its language, not a model. Run **Problems** separately for project checks.
 - Drag a sidebar item or tab to the middle of a pane to add a tab, or to an edge to split. Drag the dotted grip to move a whole pane. **Esc** cancels a drag. Use the pane's expand button to maximize or restore it.
 - **Undo** appears briefly after a move. Find **Reset workspace layout** to return to the initial split without losing open modules. Layout is saved in this browser. Terminal and Git don't start until first displayed.
 - Drafts follow each project and conversation while the page is open. Reloading clears unsent drafts. You can move the chat and compose the next message during a turn; finish or stop the turn before switching conversations or projects.
@@ -60,7 +63,7 @@ Hermes amounts win over estimates. Subscription usage such as OpenAI Codex stays
 
 ## Follow live work in Agents
 
-Choose **Tasks** under Agents, or **View tasks** on a running plan, to focus on just this prompt. For multi-step work or a worker chain, the agent is asked to create a fresh checklist and update it as it verifies each step. Pending steps pulse, active steps spin and completed steps get a check. The list clears at the end of the turn, including after Stop. Queued prompts and background workers stay in **Agents**. The project backlog stays in **Progress**. If no checklist is reported, Tasks stays empty rather than guessing from tool calls.
+Open **Workspace → Tasks** or choose **View tasks** on a running plan. The current prompt's checklist clears when the turn ends, including after a confirmed stop. Background work appears separately. Select a run in **Workers** to inspect its reported steps. A runner that doesn't publish a checklist still shows its status; Devtonic doesn't guess steps from logs. Use **Agents** for queued prompts and **Progress** for the saved project backlog.
 
 Open **Agents** next to Hermes in the sidebar. The top card follows the current chat: the prompt, elapsed time, what Hermes is doing and which messages are waiting. A check marks a finished step, a spinning ring marks work in progress and a dotted ring marks a pending step. With a reported plan, the bar counts completed steps. Without one, the panel shows recent activity without guessing a percentage. Motion respects your system’s reduced-motion setting.
 

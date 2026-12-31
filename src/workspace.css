@@ -35,10 +35,16 @@ a { color:var(--accent); text-underline-offset:3px }
 .project-switch span, .matches small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .rail kbd { font:500 10px Inter; padding:3px 5px; border:1px solid var(--border2); border-radius:4px }
 .rail h2 { font-size:10px; font-weight:600; letter-spacing:.09em; color:var(--dim); margin:17px 10px 5px; text-transform:uppercase }
+.rail h2.group-heading { margin:9px 0 1px }
+.rail .group-heading button { justify-content:space-between; text-transform:inherit; letter-spacing:inherit; padding-block:6px }
+.rail .group-heading svg { width:14px; height:14px }
+.rail .group-heading [aria-expanded=false] svg { transform:rotate(-90deg) }
+.rail.compact h2.group-heading { margin:0 }
+.rail.compact .group-heading button { gap:2px; padding-inline:0; justify-content:center }
 .rail footer { border-top:1px solid var(--border); padding-top:6px }
 .rail footer>.footer-row > button:last-child { width:auto }
 .rail.compact { width:58px }
-.compact :is(.identity strong, .identity img, .project-switch span, .project-switch svg:last-child, h2, kbd) { display:none }
+.compact :is(.identity strong, .identity img, .project-switch span, .project-switch svg:last-child, h2:not(.group-heading), kbd) { display:none }
 .compact :is(.find,.panel-label) { font-size:0; gap:0 }
 .compact .identity { padding:2px 0 }
 .compact button:not(dialog button) { justify-content:center; margin:0 }

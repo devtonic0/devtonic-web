@@ -1,17 +1,22 @@
 import { FileCode2, PanelLeft, Search, Sparkles, Terminal } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodeEditor from "./CodeEditor.jsx";
-import { ghostComplete, fixProblem } from "../llm.js";
+import { fixProblem } from "../llm.js";
 import { projectRoot, bus, scanTreeAsync, readFileSafeAsync } from "../store.js";
 import { hermesPath } from "../platform/hermes.js";
 
-// Real code editor: CodeMirror 6 w/ syntax, autocomplete, emmet, linting,
-// AI ghost completion, AI-driven fix suggestions, save-on-Ctrl+S. AI calls
-// use the user's configured provider directly (see llm.js) — no Hermes loop.
+// Typing and parser feedback are local. Only explicit AI search and fix
+// actions call out to the user's configured tools/provider.
 const { execFile, spawn } = window.require("child_process");
 const fsn = window.require("fs");
 const os = window.require("os");
 const pathMod = window.require("path");
+
+// path-browserify is POSIX-only, even when the bridge and rg run on Windows.
+const windows = process.platform === "win32";
+const slashes = p => windows ? p.replaceAll("\\", "/") : p;
+const fileKey = p => pathMod.normalize(windows ? slashes(p).toLowerCase() : p);
+const hasChanges = file => file && (file.saving || file.text !== file.saved);
 
 // Packaged Electron loses PATH tweaks from ~/.bashrc, so re-inject common bin
 // dirs so tsc/eslint/node/gh/etc. resolve when spawned.
@@ -31,7 +36,7 @@ export default function Code() {
   const [open, setOpen] = useState(() => new Set([projectRoot]));
   const [sel, setSel] = useState(null);
   const [content, setContent] = useState("");
-  const [savedContent, setSavedContent] = useState("");   // last on-disk version — dirty check
+  const [dirty, setDirty] = useState(false);
   const searchInput = useRef(null);
   const [treeOpen, setTreeOpen] = useState(true);
   const [query, setQuery] = useState("");
@@ -44,10 +49,47 @@ export default function Code() {
   const [problems, setProblems] = useState(null);
   const [probBusy, setProbBusy] = useState(false);
   const [probH, setProbH] = useState(180);
-  const [ghost, setGhost] = useState("");                 // AI suggestion preview
   const [aiStatus, setAiStatus] = useState("");           // last AI action feedback
 
-  const dirty = content !== savedContent;
+  const projectFile = file => pathMod.join(root, slashes(file));
+  function problemFile(file) {
+    const base = pathMod.join(slashes(root), "/"), full = pathMod.normalize(slashes(file));
+    return fileKey(full).startsWith(fileKey(base)) ? full.slice(base.length) : full;
+  }
+  const active = useRef(null);
+  const replacing = useRef(null);
+  const writes = useRef(new Map());
+  const loadGen = useRef(0);
+  const editGen = useRef(0);
+  const searchGen = useRef(0);
+  const checkGen = useRef(0);
+  // A save can outlive its selection. Reopening that path (or saving during
+  // a replacement) must wait for the write, without blocking unrelated files.
+  function trackWrite(path, operation) {
+    const key = fileKey(path);
+    const pending = Promise.resolve(operation).finally(() => writes.current.delete(key));
+    writes.current.set(key, pending);
+    return pending;
+  }
+  // Each open gets its own save queue. Event listeners see edits immediately,
+  // and a reply for a discarded document cannot affect a later open of it.
+  const showFile = useCallback((path = null, text = "") => {
+    active.current = path ? { path, text, saved: text } : null;
+    setSel(path); setContent(text); setDirty(false);
+  }, []);
+  const changeContent = useCallback(text => {
+    const file = active.current;
+    if (!file) return;
+    editGen.current++;
+    file.text = text;
+    setContent(text);
+    setDirty(hasChanges(file));
+    setAiStatus("");
+  }, []);
+  const invalidate = useCallback(() => {
+    active.current = null; replacing.current = null;
+    loadGen.current++; editGen.current++; searchGen.current++; checkGen.current++;
+  }, []);
 
   // File tree is scanned via fs.promises (concurrent per level) so a large
   // project no longer freezes the page with thousands of sync XHRs. `scanGen`
@@ -61,45 +103,85 @@ export default function Code() {
   useEffect(() => {
     rescan(projectRoot);
     const off = bus.on("project", r => {
+      invalidate();
+      setAiBusy(false); setAiStatus("");
+      setProblems(null); setProbBusy(false);
       setRoot(r);
       setTree({ nodes: [], links: [] });
       rescan(r);
       setOpen(new Set([r]));
-      setSel(null);
-      setContent(""); setSavedContent("");
+      showFile();
       setHits(null); setQuery("");
     });
-    return () => { scanGen.current++; off(); };
-  }, [rescan]);
+    return () => { invalidate(); scanGen.current++; off(); };
+  }, [rescan, invalidate, showFile]);
+
+  useEffect(() => bus.on("before-project-switch", event => {
+    const file = active.current;
+    if (!hasChanges(file)) return;
+    const message = file.saving
+      ? "Switch projects and discard queued saves and unsaved changes? A save already in progress may still finish."
+      : "Switch projects and discard unsaved changes?";
+    if (!window.confirm(`${message}\n\n${file.path}`)) event.preventDefault();
+  }), []);
 
   useEffect(() => bus.on("open-file", p => {
     const [file, line] = String(p).split("::");
     selectFile(file, line ? Number(line) : 0);
   }), []);
 
-  const loadGen = useRef(0);
   async function selectFile(p, line = 0) {
-    if (dirty && !window.confirm("Discard unsaved changes?")) return;
+    if (hasChanges(active.current) && !window.confirm("Discard unsaved changes?")) return;
     const gen = ++loadGen.current;
-    setSel(p);
+    editGen.current++;
+    // Never expose the previous buffer under a new path while reading.
+    showFile();
+    setAiStatus("Opening…");
+    const pending = writes.current.get(fileKey(p));
+    if (pending) {
+      await pending.catch(() => {});
+      if (gen !== loadGen.current) return;
+    }
     const txt = await readFileSafeAsync(p);
     if (gen !== loadGen.current) return; // a newer selection won
-    setContent(txt);
-    setSavedContent(txt);
+    showFile(p, txt);
     setGoLine(line);
-    setGhost("");
+    setAiStatus("");
   }
 
   async function save() {
-    if (!sel) return;
-    const snapshot = content;
-    try {
-      await fsn.promises.writeFile(sel, snapshot);
-      setSavedContent(snapshot);
+    const file = active.current;
+    if (!hasChanges(file)) return;
+    // Only explicit saves enqueue text, including an undo to the old disk version.
+    file.next = file.text;
+    if (file.saving) return;
+    file.saving = true;
+    const pending = writes.current.get(fileKey(file.path));
+    if (pending) {
+      await pending.catch(() => {});
+      if (file !== active.current) return;
+    }
+    let error;
+    while (file.next !== null) {
+      const snapshot = file.next;
+      file.next = null;
+      try {
+        await trackWrite(file.path, fsn.promises.writeFile(file.path, snapshot));
+        file.saved = snapshot;
+        if (file.next === snapshot) file.next = null;
+        error = null;
+      } catch (e) {
+        file.saved = null; // a failed bridge reply does not confirm disk contents
+        error = e;
+      }
+      if (file !== active.current) return;
+    }
+    file.saving = false;
+    setDirty(hasChanges(file));
+    if (error) setAiStatus(`⚠️ ${error.message}`);
+    else if (file.text === file.saved) {
       setAiStatus("✓ saved");
-      setTimeout(() => setAiStatus(""), 1500);
-    } catch (e) {
-      setAiStatus(`⚠️ ${e.message}`);
+      setTimeout(() => { if (file === active.current) setAiStatus(s => s === "✓ saved" ? "" : s); }, 1500);
     }
   }
 
@@ -112,36 +194,14 @@ export default function Code() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  // Idle-triggered ghost completion: after 700ms of no typing, ask the LLM
-  // for a short continuation at the end of the current line.
-  const ghostTimer = useRef(null);
-  useEffect(() => {
-    if (!sel || !content) { setGhost(""); return; }
-    clearTimeout(ghostTimer.current);
-    ghostTimer.current = setTimeout(async () => {
-      // Only trigger if last char is a letter, dot, or opening bracket —
-      // strong signal the user's mid-token.
-      const last = content.slice(-1);
-      if (!/[a-zA-Z0-9._<{(\[]/.test(last)) return;
-      try {
-        const g = await ghostComplete({ path: sel, prefix: content, suffix: "" });
-        if (g && g.length < 200) setGhost(g);
-      } catch { /* silent — offline / no key etc */ }
-    }, 700);
-    return () => clearTimeout(ghostTimer.current);
-  }, [content, sel]);
-
-  const acceptGhost = () => {
-    if (!ghost) return;
-    setContent(c => c + ghost);
-    setGhost("");
-  };
-
   function search(q) {
+    const gen = ++searchGen.current;
+    setAiBusy(false);
     setQuery(q);
-    if (!q.trim()) { setHits(null); return; }
+    if (aiMode || !q.trim()) { setHits(null); return; }
     execFile("rg", ["-n", "--max-count", "4", "--max-columns", "160", "-g", "!node_modules", "-g", "!dist", "-g", "!.next", q, "."],
       { cwd: root, maxBuffer: 4e6, env: EXEC_ENV }, (err, out) => {
+        if (gen !== searchGen.current) return;
         if (err && !out) { setHits([]); return; }
         setHits(out.trim().split("\n").filter(Boolean).slice(0, 120).map(l => {
           const m = l.match(/^(.+?):(\d+):(.*)$/);
@@ -151,31 +211,50 @@ export default function Code() {
   }
 
   async function replaceAll() {
-    if (!query.trim() || !hits?.length) return;
-    const files = [...new Set(hits.map(h => root + "/" + h.file.replace(/^\.\//, "")))];
-    const counts = await Promise.all(files.map(async f => {
+    if (!query.trim() || !hits?.length || replacing.current) return;
+    const paths = hits.map(h => projectFile(h.file));
+    const files = new Map(paths.map(f => [fileKey(f), f]));
+    const file = active.current;
+    const target = file && files.get(fileKey(file.path));
+    if (target && hasChanges(file)) return setAiStatus("Save or discard changes before using Replace All.");
+    if (paths.some(f => writes.current.has(fileKey(f)))) return setAiStatus("Wait for pending writes before using Replace All.");
+    replacing.current = files;
+    editGen.current++;
+    const searchId = searchGen.current;
+    async function replace(f) {
       try {
         const txt = await fsn.promises.readFile(f, "utf8");
+        if (replacing.current !== files || (f === target && hasChanges(file))) return 0;
         const next = txt.split(query).join(replaceVal);
         if (next === txt) return 0;
         await fsn.promises.writeFile(f, next);
+        // The write belongs to this document, not to the current search results.
+        if (f === target && file === active.current) {
+          if (!hasChanges(file)) showFile(file.path, next);
+          else { file.saved = next; setDirty(hasChanges(file)); }
+        }
         return txt.split(query).length - 1;
       } catch { return 0; /* skip unreadable */ }
-    }));
+    }
+    const counts = await Promise.all([...files.values()].map(f => trackWrite(f, replace(f))));
+    if (replacing.current !== files) return;
+    replacing.current = null;
     const count = counts.reduce((a, b) => a + b, 0);
+    if (searchId !== searchGen.current) return;
     search(query);
-    if (sel) { const t = await readFileSafeAsync(sel); setContent(t); setSavedContent(t); }
-    alert(`Replaced ${count} occurrence(s) across ${files.length} file(s).`);
+    alert(`Replaced ${count} occurrence(s) across ${files.size} file(s).`);
   }
 
   function aiSearch() {
     if (!query.trim() || aiBusy) return;
+    const gen = ++searchGen.current;
     setAiBusy(true); setHits([]);
     const prompt = `You are a code-location service. In the repo at ${root}, find what the user asks for using your search/file tools. USER QUESTION: "${query}". Reply with ONLY matching locations, one per line, exact format: relative/path/to/file:LINE — short note. Max 10 lines, no other text.`;
     let out = "";
     const p = spawn(hermesPath(), ["--cli", "-z", prompt], { env: { ...process.env } });
     p.stdout.on("data", d => (out += d.toString()));
     p.on("close", () => {
+      if (gen !== searchGen.current) return;
       setAiBusy(false);
       const parsed = out.trim().split("\n")
         .map(l => l.match(/^([\w./~-]+):(\d+)\s*[—-]?\s*(.*)$/))
@@ -183,17 +262,20 @@ export default function Code() {
         .map(m => ({ file: m[1], line: Number(m[2]), text: m[3] || "AI match" }));
       setHits(parsed);
     });
-    p.on("error", () => setAiBusy(false));
+    p.on("error", () => { if (gen === searchGen.current) setAiBusy(false); });
   }
 
   async function checkProblems() {
+    const gen = ++checkGen.current;
     setProbBusy(true); setProblems([]);
     const found = [];
     let toolsRun = 0;
     const has = rel => fsn.promises.access(root + rel).then(() => true, () => false);
     const [hasTs, hasEslint, hasPkg, hasTsc] = await Promise.all(
       ["/tsconfig.json", "/node_modules/.bin/eslint", "/package.json", "/node_modules/.bin/tsc"].map(has));
+    if (gen !== checkGen.current) return;
     const finish = () => {
+      if (gen !== checkGen.current) return;
       setProbBusy(false);
       if (!toolsRun) {
         setProblems([{
@@ -205,6 +287,7 @@ export default function Code() {
       }
     };
     const runEslint = () => {
+      if (gen !== checkGen.current) return;
       if (!hasEslint) return finish();
       toolsRun++;
       execFile(root + "/node_modules/.bin/eslint",
@@ -214,7 +297,7 @@ export default function Code() {
             for (const f of JSON.parse(out || "[]")) {
               for (const msg of f.messages) {
                 found.push({
-                  file: f.filePath.replace(root + "/", ""), line: msg.line ?? 1,
+                  file: problemFile(f.filePath), line: msg.line ?? 1,
                   sev: msg.severity === 2 ? "error" : "warn",
                   text: `${msg.message} (${msg.ruleId ?? "eslint"})`,
                 });
@@ -231,7 +314,7 @@ export default function Code() {
       execFile(tsc, args, { cwd: root, maxBuffer: 8e6, timeout: 60000, env: EXEC_ENV }, (_e, out) => {
         for (const line of (out || "").split("\n")) {
           const m = line.match(/^(.+?)\((\d+),\d+\): (error|warning) (TS\d+: .*)$/);
-          if (m) found.push({ file: m[1], line: +m[2], sev: m[3] === "error" ? "error" : "warn", text: m[4] });
+          if (m) found.push({ file: problemFile(m[1]), line: +m[2], sev: m[3] === "error" ? "error" : "warn", text: m[4] });
         }
         runEslint();
       });
@@ -244,7 +327,7 @@ export default function Code() {
         toolsRun++;
         execFile("node", ["--check", sel], { cwd: root, maxBuffer: 1e6, env: EXEC_ENV }, (_e, _o, err) => {
           const m = (err || "").match(/^(.+?):(\d+)/m);
-          if (m) found.push({ file: m[1].replace(root + "/", ""), line: +m[2], sev: "error", text: err.trim().slice(0, 500) });
+          if (m) found.push({ file: problemFile(m[1]), line: +m[2], sev: "error", text: err.trim().slice(0, 500) });
           finish();
         });
       } else {
@@ -257,40 +340,38 @@ export default function Code() {
 
   async function fixWithAi(p) {
     if (!p) return;
-    const full = root + "/" + p.file;
-    let src;
-    try { src = await fsn.promises.readFile(full, "utf8"); }
-    catch (e) { setAiStatus(`⚠️ ${e.message.slice(0, 120)}`); return; }
+    const full = projectFile(p.file);
+    const file = active.current;
+    const selected = file && fileKey(file.path) === fileKey(full);
+    if (selected && hasChanges(file)) return setAiStatus("Save changes before requesting a fix.");
+    if (writes.current.has(fileKey(full))) return setAiStatus("Wait for the write to finish before requesting a fix.");
+    const gen = ++editGen.current;
     setAiStatus(`✨ fixing ${p.file}:${p.line}…`);
     try {
+      const src = await fsn.promises.readFile(full, "utf8");
+      if (gen !== editGen.current) return;
       const fixed = await fixProblem({ path: full, content: src, problem: p });
+      if (gen !== editGen.current) return;
       if (!fixed || fixed === src) { setAiStatus("no changes suggested"); return; }
-      await fsn.promises.writeFile(full, fixed);
-      if (sel === full) { setContent(fixed); setSavedContent(fixed); }
+      const current = await fsn.promises.readFile(full, "utf8");
+      if (gen !== editGen.current) return;
+      if (current !== src) return setAiStatus("File changed. Request a new fix.");
+      await trackWrite(full, fsn.promises.writeFile(full, fixed));
+      if (gen !== editGen.current) return;
+      if (selected) showFile(file.path, fixed);
       setAiStatus(`✓ patched ${p.file}`);
-      setTimeout(() => checkProblems(), 400);   // re-run to see if it's gone
+      checkProblems();
     } catch (e) {
-      setAiStatus(`⚠️ ${e.message.slice(0, 120)}`);
+      if (gen === editGen.current) setAiStatus(`⚠️ ${e.message.slice(0, 120)}`);
     }
   }
 
-  // Turn Problems into CodeMirror diagnostics for the current file only.
-  const cmDiagnostics = useMemo(() => {
+  // The editor maps these lines against its current document alongside parser errors.
+  const fileProblems = useMemo(() => {
     if (!sel || !problems) return null;
-    const rel = sel.replace(root + "/", "");
-    const forFile = problems.filter(p => p.file === rel);
-    if (!forFile.length) return [];
-    // Convert line-based problems to editor offsets.
-    const doc = content;
-    const lineStarts = [0];
-    for (let i = 0; i < doc.length; i++) if (doc[i] === "\n") lineStarts.push(i + 1);
-    return forFile.map(p => {
-      const lineIdx = Math.max(0, Math.min(lineStarts.length - 1, p.line - 1));
-      const from = lineStarts[lineIdx];
-      const to = lineStarts[lineIdx + 1] ? lineStarts[lineIdx + 1] - 1 : doc.length;
-      return { from, to, severity: p.sev === "error" ? "error" : "warning", message: p.text };
-    });
-  }, [problems, sel, content, root]);
+    const selected = fileKey(sel);
+    return problems.filter(p => fileKey(projectFile(p.file)) === selected);
+  }, [problems, sel, root]);
 
   function dragProblems(e) {
     e.preventDefault();
@@ -336,16 +417,9 @@ export default function Code() {
         </button>
         <span className="code-path-text">{sel ?? root}{dirty && <span className="dirty-dot" title="unsaved changes">●</span>}</span>
         {sel && (
-          <>
-            <button className={`tb-btn ${dirty ? "primary" : ""}`} onClick={save} disabled={!dirty} title="Ctrl+S">
-              💾 save
-            </button>
-            {ghost && (
-              <button className="tb-btn ghost-accept" onClick={acceptGhost} title="Tab to accept">
-                ✨ accept ({ghost.slice(0, 24).replace(/\n/g, " ⏎ ")}…)
-              </button>
-            )}
-          </>
+          <button className={`tb-btn ${dirty ? "primary" : ""}`} onClick={save} disabled={!dirty} title="Ctrl+S">
+            💾 save
+          </button>
         )}
         {aiStatus && <span className="ai-status">{aiStatus}</span>}
       </div>
@@ -356,20 +430,20 @@ export default function Code() {
               <button
                 className={`tree-mode ${aiMode ? "ai" : ""}`}
                 title={aiMode ? "AI search (ask in plain English)" : "Text search (ripgrep)"}
-                onClick={() => { setAiMode(m => !m); setHits(null); }}
+                onClick={() => { searchGen.current++; setAiBusy(false); setAiMode(m => !m); setHits(null); }}
               >{aiMode ? <Sparkles size={14} /> : <Search size={14} />}</button>
               <input
                 ref={searchInput}
                 value={query}
                 placeholder={aiMode ? "Ask about code…" : "Search code…"}
-                onChange={e => (aiMode ? setQuery(e.target.value) : search(e.target.value))}
+                onChange={e => search(e.target.value)}
                 onKeyDown={e => aiMode && e.key === "Enter" && aiSearch()}
                 spellCheck={false}
               />
               {!aiMode && hits !== null && (
                 <button className="tb-btn" title="search & replace" onClick={() => setShowReplace(s => !s)}>⇄</button>
               )}
-              {hits !== null && <button className="tb-btn" onClick={() => { setHits(null); setQuery(""); setShowReplace(false); }}>✕</button>}
+              {hits !== null && <button className="tb-btn" onClick={() => { search(""); setShowReplace(false); }}>✕</button>}
             </div>
             {showReplace && hits !== null && !aiMode && (
               <div className="tree-search replace-row">
@@ -384,7 +458,7 @@ export default function Code() {
               <>
                 <div className="hits-count">{hits.length} matches</div>
                 {hits.map((h, i) => (
-                  <div key={i} className="ft-item hit-item" onClick={() => selectFile(root + "/" + h.file.replace(/^\.\//, ""), h.line)}>
+                  <div key={i} className="ft-item hit-item" onClick={() => selectFile(projectFile(h.file), h.line)}>
                     <div className="hit-file">{h.file}:{h.line}</div>
                     <div className="hit-text">{h.text}</div>
                   </div>
@@ -395,8 +469,8 @@ export default function Code() {
         )}
         <div className="code-view editable">
           {sel
-            ? <CodeEditor path={sel} value={content} onChange={setContent}
-                          diagnostics={cmDiagnostics} scrollLine={goLine} />
+            ? <CodeEditor key={sel} path={sel} value={content} onChange={changeContent}
+                          problems={fileProblems} scrollLine={goLine} />
             : <div className="editor-start">
                 <FileCode2 size={30} strokeWidth={1.4} />
                 <h2>Open a file</h2>
@@ -409,7 +483,10 @@ export default function Code() {
         </div>
       </div>
       <div className="prob-bar">
-        <button className="tb-btn" onClick={() => (problems === null ? checkProblems() : setProblems(null))}>
+        <button className="tb-btn" onClick={() => {
+          if (problems === null) return checkProblems();
+          checkGen.current++; setProblems(null); setProbBusy(false);
+        }}>
           {problems === null ? "▲ problems" : "▼ hide"}
         </button>
         {problems !== null && (
@@ -426,9 +503,9 @@ export default function Code() {
           {!probBusy && problems.length === 0 && <div className="empty-hint">✓ no problems found</div>}
           {problems.map((p, i) => (
             <div key={i} className={`prob-row ${p.sev}`}>
-              <span className="prob-sev" onClick={() => selectFile(root + "/" + p.file, p.line)}>{p.sev === "error" ? "✕" : "⚠"}</span>
-              <span className="prob-file" onClick={() => selectFile(root + "/" + p.file, p.line)}>{p.file}:{p.line}</span>
-              <span className="prob-text" onClick={() => selectFile(root + "/" + p.file, p.line)}>{p.text}</span>
+              <span className="prob-sev" onClick={() => selectFile(projectFile(p.file), p.line)}>{p.sev === "error" ? "✕" : "⚠"}</span>
+              <span className="prob-file" onClick={() => selectFile(projectFile(p.file), p.line)}>{p.file}:{p.line}</span>
+              <span className="prob-text" onClick={() => selectFile(projectFile(p.file), p.line)}>{p.text}</span>
               <button className="tb-btn ai-fix-btn" title="Fix with AI" onClick={() => fixWithAi(p)}>✨ fix</button>
             </div>
           ))}

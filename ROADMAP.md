@@ -37,7 +37,9 @@ Items are worked top-down by the autonomous improvement loop. When an item lands
 - [x] Find provider prices in Usage, recalculate estimates locally and separate subscription comparisons from spend.
 - [x] Validate manual unit prices, ignore invalid saved overrides and reset prices per model.
 - [x] Replace Tasks with live Agents: show the current prompt, reported plan steps, pending follow-ups and verified project workers. Keep cron controls in Schedules.
-- [x] Show only the active prompt’s checklist in Tasks, with step transitions and automatic clearing at turn end.
+- [x] Clear the prompt checklist at turn end. Show verified worker checklists separately in Tasks and Workers when the runner publishes them.
+- [x] Remember folded sidebar groups. Follow chat activity until the reader scrolls up, with a shortcut back to Latest.
+- [x] Detect extensionless scripts, mark syntax errors and offer local completions in Code.
 - [x] Queue follow-ups, interrupt with a priority prompt, remove queued items and resume after a stop.
 - [x] Show public progress and live edits, collapse completed activity and review per-run Git patches from chat and Workers.
 - [x] Sidebar, searchable panels and projects, compact mode, light/dark theme and a lazy, cached dock with tab/pane drag, split, reorder, cancel, undo, reset and validated restore.

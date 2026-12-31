@@ -198,6 +198,10 @@ export default function App() {
   }
 
   function switchProject(root) {
+    // Check after async picking/setup, before setProject persists the root and resets panels.
+    const change = new Event("before-project-switch", { cancelable: true });
+    bus.emit(change.type, change);
+    if (change.defaultPrevented) return;
     setProject(root);
     setProj(root);
   }

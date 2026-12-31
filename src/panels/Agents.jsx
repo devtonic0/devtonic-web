@@ -4,6 +4,7 @@ import { ArrowUpRight, Bot, CalendarClock, Check, ChevronRight, CircleAlert, Cir
 import { agentMonitor } from '../agent-monitor.mjs';
 import { bus } from '../store.js';
 import { openWorker } from './Workers.jsx';
+import WorkerChecklist from './WorkerChecklist.jsx';
 import './agents.css';
 
 const useAgents = () => useSyncExternalStore(agentMonitor.subscribe, agentMonitor.getSnapshot);
@@ -88,24 +89,27 @@ function Turn({ turn, tasksOnly = false }) {
   </article>;
 }
 
-// The active prompt is the sole source. No project todos, queued prompts,
-// worker history or tool timeline entries are read into this panel.
+// Project worker runs are siblings of the current prompt, never its steps.
 export function CurrentTasks() {
-  const { turn } = useAgents();
-  return <div className="panel-body agents-panel prompt-tasks">
+  const { turn, workerRuns } = useAgents();
+  return <div className="panel-body agents-panel">
     <header><h2>Current tasks</h2>
       <button onClick={() => bus.emit('open-tab', { id:'tasks' })}><Bot size={14} aria-hidden /> Agents</button>
     </header>
     <div className="agent-scroll">
-      {turn?.plan.length ? <div className="agent-card">
+      {turn?.plan.length ? <div className="prompt-tasks agent-card">
         <Turn key={turn.id} turn={turn} tasksOnly />
         <footer><button onClick={openChat}>Open chat <ArrowUpRight size={14} aria-hidden /></button></footer>
-      </div> : <div className="agent-empty">
+      </div> : <div className="prompt-tasks agent-empty">
         <ListChecks size={26} aria-hidden />
-        <h3>{turn ? 'No checklist yet' : 'No active tasks'}</h3>
+        <h3>{turn ? 'No checklist yet' : workerRuns.length ? 'No active tasks in this chat' : 'No active tasks'}</h3>
         <p>{turn ? 'Steps appear here when the agent shares a plan for this prompt.' : 'Multi-step prompts appear here while the agent works.'}</p>
         <button onClick={openChat}>Open chat <ArrowUpRight size={14} aria-hidden /></button>
       </div>}
+      {workerRuns.length > 0 && <section className="worker-task-section" aria-label="Background workers">
+        <h3>Background workers</h3>
+        {workerRuns.map(run => <WorkerChecklist key={`${run.id}:${run.pid}:${run.start}`} run={run} onOpen={openWorker} />)}
+      </section>}
     </div>
   </div>;
 }

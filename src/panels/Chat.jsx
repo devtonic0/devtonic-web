@@ -4,8 +4,10 @@ import Markdown from '../Markdown.jsx';
 import { Activity, DiffBlock, WorkerSummary } from './Review.jsx';
 import { startTurn } from '../reviews.js';
 import { PromptQueue, usePromptQueue } from './PromptQueue.jsx';
+import { chatRowKey, useChatScroll } from './chat-scroll.mjs';
+import './chat-scroll.css';
 import { publicEvent } from '../turn-activity.mjs';
-import { ArrowUp, Check, Copy, KeyRound, MessageSquarePlus, Sparkles, Square } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Copy, KeyRound, MessageSquarePlus, Sparkles, Square } from 'lucide-react';
 import { projectRoot, chatContext, appendChatMessage, loadSettings, saveSettings, bus,
   sessionsForProject, activeSessionForProject, setProjectSessions,
   historyForProject, chatHistoryKey, defaultSessionName } from "../store.js";
@@ -175,6 +177,18 @@ ${lines.join("\n\n")}
 `;
 }
 
+function Transcript({ scroll, children }) {
+  return <>
+    <div className="chat-scroll" ref={scroll.scrollRef} onScroll={scroll.onScroll}>
+      <div className="chat-log" ref={scroll.logRef}>{children}</div>
+    </div>
+    {scroll.away && <div className="chat-jump">
+      <button className="tb-btn" type="button" data-action="chat-latest" onClick={scroll.latest}
+        title="Jump to the latest message"><ArrowDown size={14} aria-hidden="true" /> Latest</button>
+    </div>}
+  </>;
+}
+
 export default function Chat() {
   const [root, setRoot] = useState(projectRoot);
   const [sessions, setSessions] = useState(() => sessionsForProject(projectRoot));
@@ -194,8 +208,6 @@ export default function Chat() {
     });
   }
   const composer = useRef(null);
-  const scrollRef = useRef(null);
-  const follow = useRef(true);
   const [copied, setCopied] = useState(null);
   const [auto, setAuto] = useState(() => routingStatus().enabled);
   const [modelCfg, setModelCfg] = useState({ model: '', provider: '' });
@@ -209,10 +221,9 @@ export default function Chat() {
   const [envPrompt, setEnvPrompt] = useState(null);
   const missingEnvRef = useRef(new Set());
   const turnRef = useRef(null);
-  const olderAnchorRef = useRef(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const loadingOlderRef = useRef(false);
-  const lastScrollTopRef = useRef(0);
+  const loadingOlderRef = useRef(null);
+  const scroll = useChatScroll({ scope: key, messages, busy, liveAct, liveDiff, liveTurn, loadOlder });
 
   useEffect(() => { bus.emit('chat-busy', busy); }, [busy]);
   useEffect(() => {
@@ -237,9 +248,8 @@ export default function Chat() {
   // pane mirrors only that conversation, even when hidden during a dock move.
   React.useLayoutEffect(() => {
     activeKey.current = key;
-    follow.current = true;
-    olderAnchorRef.current = null;
-    lastScrollTopRef.current = 0;
+    loadingOlderRef.current = null;
+    setLoadingOlder(false);
     missingEnvRef.current = new Set();
     setCopied(null); setLastRouted(null); setEnvPrompt(null);
     setMessages(history(root, session));
@@ -250,50 +260,31 @@ export default function Chat() {
     const offDiff = bus.on('chat-diff', event => {
       if (event.key === key) setMessages(list => list.map(m => m.id === event.id ? { ...m, diff: event.diff } : m));
     });
-    return () => { offMessage(); offDiff(); };
+    return () => { offMessage(); offDiff(); loadingOlderRef.current = null; };
   }, [key]);
-  useEffect(() => {
-    const el = scrollRef.current;
-    const observer = new ResizeObserver(() => {
-      if (follow.current && el.clientHeight) el.scrollTop = el.scrollHeight;
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (olderAnchorRef.current != null) {
-      el.scrollTop = el.scrollHeight - olderAnchorRef.current;
-      olderAnchorRef.current = null;
-    } else if (follow.current) el.scrollTop = el.scrollHeight;
-  }, [messages, busy, liveAct, liveTurn, liveDiff]);
 
-  function onChatScroll({ currentTarget: el }) {
-    if (!el.clientHeight) return;
-    follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    if (el.scrollTop < lastScrollTopRef.current && el.scrollTop < 80) loadOlder();
-    lastScrollTopRef.current = el.scrollTop;
-  }
   async function loadOlder() {
     const cur = olderCursor(messages);
     if (!cur || loadingOlderRef.current) return;
-    loadingOlderRef.current = true;
+    const anchor = scroll.beforeOlder();
+    loadingOlderRef.current = anchor;
     setLoadingOlder(true);
     try {
       const r = await transcriptPage(cur.session, cur.nextOffset);
-      if (activeKey.current !== key) return;
+      if (activeKey.current !== key || loadingOlderRef.current !== anchor) return;
       if (!r.ok) { append({ who: 'system', text: "Couldn't load older messages." }); return; }
-      const el = scrollRef.current;
-      olderAnchorRef.current = el.scrollHeight - el.scrollTop;
       // Preserve messages appended while this page was loading and keep full
       // diffs in memory only, as with a normal append.
       const chatHistory = loadSettings().chatHistory ?? {};
       chatHistory[key] = prependOlder(chatHistory[key] ?? messages, r);
       saveSettings({ chatHistory });
+      anchor();
       setMessages(list => prependOlder(list, r));
     } finally {
-      loadingOlderRef.current = false;
-      setLoadingOlder(false);
+      if (loadingOlderRef.current === anchor) {
+        loadingOlderRef.current = null;
+        setLoadingOlder(false);
+      }
     }
   }
 
@@ -312,7 +303,9 @@ export default function Chat() {
     const next = withSession(sessions, s.id);
     setProjectSessions(root, next, s.id);
     setSessions(next); setSession(s.id); setMessages(list);
-    follow.current = true;
+    loadingOlderRef.current = null;
+    setLoadingOlder(false);
+    scroll.latest();
   }
 
   function agentSessionDeleted(id) {
@@ -363,7 +356,7 @@ export default function Chat() {
     if (turnRef.current || activeKey.current !== key) return settle('blocked');
     const run = { ctl:new AbortController(), runId:null, stopCli:null, streaming:false, stopping:false };
     turnRef.current = run;
-    follow.current = true;
+    scroll.latest();
     append({ who: 'user', text });
     setBusy(true);
     const missing = new Set();
@@ -511,7 +504,7 @@ export default function Chat() {
         <span className="turn-status" role="status"><span className={`dot ${busy ? 'busy' : ''}`} />{prompts.stopping ? 'Stopping…' : busy ? 'Working…' : prompts.paused ? 'Queue paused' : 'Ready'}</span>
       </div>
       <AgentApiHint status={transport} onStatus={setTransport} />
-      <div className="chat-scroll" ref={scrollRef} onScroll={onChatScroll}>
+      <Transcript scroll={scroll}>
         {olderCursor(messages) && (
           <div className="msg-system chat-older">
             {loadingOlder ? "loading older messages…" : <button className="chat-older-btn" onClick={loadOlder}>↑ load older messages</button>}
@@ -524,15 +517,15 @@ export default function Chat() {
             <button key={prompt} onClick={() => { setInput(prompt); composer.current.focus(); }}>{prompt}</button>)}
         </div>}
         {messages.map((m, i) => m.who === 'system'
-          ? <div key={i} className="msg-system">{m.text}</div>
-          : m.who === 'worker' ? <div key={m.id ?? i} className={`msg worker-message ${m.status}`} role="status">
+          ? <div key={chatRowKey(m)} data-chat-row={i} className="msg-system">{m.text}</div>
+          : m.who === 'worker' ? <div key={chatRowKey(m)} data-chat-row={i} className={`msg worker-message ${m.status}`} role="status">
               <div className="who">{m.status === 'started' ? 'Background worker' : `${m.workerId} · ${m.status}`}
                 <button className="worker-link" onClick={() => openWorker(m.workerId)}>View worker</button>
               </div>
               <Markdown className="bubble" text={m.text} />
               <WorkerSummary message={m} />
             </div>
-          : <div key={m.id ?? i} className={`msg ${m.who}`}>
+          : <div key={chatRowKey(m)} data-chat-row={i} className={`msg ${m.who}`}>
               <div className="who">{m.who === 'user' ? 'You' : 'Hermes'}
                 <button className="icon-action" title="Copy message" onClick={async () => {
                   if (!await copyText(m.text)) return;
@@ -549,7 +542,7 @@ export default function Chat() {
           {liveTurn?.approval && <ApprovalCard approval={liveTurn.approval} onChoose={chooseApproval} />}
           {liveTurn?.text && <Markdown className="bubble streaming" text={redactSecretText(liveTurn.text)} />}
         </div>}
-      </div>
+      </Transcript>
       <div className="composer">
         <PromptQueue prompts={prompts} />
         <textarea ref={composer} className="chat-input" rows={2} value={input} aria-label="Message Hermes"
