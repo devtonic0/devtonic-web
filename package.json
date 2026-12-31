@@ -50,6 +50,7 @@
     "@codemirror/view": "^6.43.6",
     "@emmetio/codemirror6-plugin": "^0.4.1",
     "@fontsource-variable/inter": "^6.0.0",
+    "@lezer/common": "^1.5.7",
     "@vitejs/plugin-react": "^4.3.4",
     "codemirror": "^6.0.2",
     "d3-force": "^3.0.0",

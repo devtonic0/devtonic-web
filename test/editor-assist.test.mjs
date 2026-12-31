@@ -16,6 +16,7 @@ const bundle = buildSync({ stdin: { loader: 'jsx', resolveDir: fileURLToPath(new
   contents: readFileSync(entry, 'utf8') + `
     export { EditorState, Compartment, baseExtensions, loadEditorLanguage, EditorStatus, nextError, inspectError, setProjectProblems };
     export { language, syntaxTreeAvailable } from '@codemirror/language';
+    export { TreeFragment } from '@lezer/common';
     export { forceLinting, forEachDiagnostic } from '@codemirror/lint';
     export { runScopeHandlers, ViewPlugin } from '@codemirror/view';
     export { undo } from '@codemirror/commands';
@@ -203,6 +204,26 @@ test('project checks and local diagnostics coexist without overwriting or counti
   assert.doesNotMatch(status(view), /code-problems/);
   mod.exports.setProjectProblems(view, []);
   assert.deepEqual(await lint(view), []);
+});
+
+test('an edit before a partial parse does not turn its cutoff into a real syntax error', async () => {
+  const { TreeFragment } = mod.exports;
+  const parser = (await loaded('long.js')).state.facet(language).parser;
+  const prefix = 'const broken = ;\nfunction run() {\n' + '  work();\n'.repeat(193);
+  const source = prefix + '  work();\n'.repeat(900) + '}\nconst last = ;';
+  // Reproduce a slow first paint without depending on the runner's speed.
+  const partial = parser.startParse(source);
+  partial.stopAt(prefix.length - 1);
+  let tree;
+  do { tree = partial.advance(); } while (!tree);
+  assert.ok(tree.length < source.length);
+  const fragments = TreeFragment.applyChanges(TreeFragment.addTree(tree, [], true),
+    [{ fromA: 0, toA: 0, fromB: 0, toB: 1 }]);
+  const errors = [];
+  parser.parse(' ' + source, fragments).iterate({ enter(node) {
+    if (node.type.isError) errors.push(node.from);
+  } });
+  assert.deepEqual(errors, [source.indexOf(';') + 1, source.lastIndexOf(';') + 1]);
 });
 
 const longScript = 'const broken = ;\nfunction run() {\n' + '  work();\n'.repeat(15_360) + '}\nconst last = ;';
